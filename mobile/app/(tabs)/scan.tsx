@@ -5,6 +5,7 @@ import {
   Animated,
   Easing,
   Image,
+  Modal,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -17,7 +18,7 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { classifyImage, DetectedPlantItem } from '../../services/classifier';
+import { classifyImage, DetectedPlantItem, setLatestScanSession } from '../../services/classifier';
 import BotanicalBackdrop from '../../components/BotanicalBackdrop';
 import GlassView from '../../components/GlassView';
 import { useTabBarTop } from '../../components/tabBarMetrics';
@@ -81,26 +82,38 @@ function ReticleLaser({ size }: { size: number }) {
 }
 
 
-const saveLocalScanPhoto = async (slug: string, uri: string) => {
-  if (!slug || !uri) return;
+const toPersistableUri = async (uri: string, width = 720): Promise<string> => {
+  if (!uri) return '';
+  if (uri.startsWith('http') || uri.startsWith('data:')) return uri;
   try {
-    let storedUri = uri;
-    if (ImageManipulator?.manipulateAsync && !uri.startsWith("http") && !uri.startsWith("data:")) {
+    if (ImageManipulator?.manipulateAsync) {
       const thumb = await ImageManipulator.manipulateAsync(
         uri,
-        [{ resize: { width: 720 } }],
+        [{ resize: { width } }],
         {
-          compress: 0.7,
-          format: ImageManipulator.SaveFormat?.JPEG ?? "jpeg",
+          compress: 0.72,
+          format: ImageManipulator.SaveFormat?.JPEG ?? 'jpeg',
           base64: true,
         }
       );
       if (thumb?.base64) {
-        storedUri = `data:image/jpeg;base64,${thumb.base64}`;
+        return `data:image/jpeg;base64,${thumb.base64}`;
+      }
+      if (thumb?.uri) {
+        return thumb.uri;
       }
     }
+  } catch {}
+  return uri;
+};
+
+const saveLocalScanPhoto = async (slug: string, uri: string): Promise<string> => {
+  if (!slug || !uri) return uri;
+  const storedUri = await toPersistableUri(uri, 720);
+  try {
     await AsyncStorage.setItem(`herbal_scan_thumb_${slug}`, storedUri);
   } catch {}
+  return storedUri;
 };
 
 export default function ScanScreen() {
@@ -112,6 +125,9 @@ export default function ScanScreen() {
   const [isScreenFocused, setIsScreenFocused] = useState(true);
   const [flashOn, setFlashOn] = useState(false);
   const [photoUri, setPhotoUri] = useState<string | null>(null);
+  const [extraPhotos, setExtraPhotos] = useState<string[]>([]);
+  const [addingAngle, setAddingAngle] = useState<boolean>(false);
+  const [activePreviewIdx, setActivePreviewIdx] = useState<number>(0);
 
   const [analyzing, setAnalyzing] = useState(false);
   const [stepIdx, setStepIdx] = useState(0);
@@ -120,6 +136,26 @@ export default function ScanScreen() {
   const [detectedPlants, setDetectedPlants] = useState<DetectedPlantItem[]>([]);
   const [detectedFrameUrl, setDetectedFrameUrl] = useState<string | null>(null);
   const [selectedBoxIdx, setSelectedBoxIdx] = useState<number>(0);
+  const [guideVisible, setGuideVisible] = useState<boolean>(false);
+
+  useEffect(() => {
+    let active = true;
+    AsyncStorage.getItem('herbal_scan_guide_seen_v1')
+      .then((seen) => {
+        if (active && !seen) {
+          setGuideVisible(true);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const closeScanGuide = useCallback(() => {
+    setGuideVisible(false);
+    AsyncStorage.setItem('herbal_scan_guide_seen_v1', '1').catch(() => {});
+  }, []);
 
   const [pictureSize, setPictureSize] = useState<string | undefined>(undefined);
   const [cameraBox, setCameraBox] = useState<{ width: number; height: number }>({
@@ -352,6 +388,9 @@ export default function ScanScreen() {
 
   const resetPreview = () => {
     setPhotoUri(null);
+    setExtraPhotos([]);
+    setAddingAngle(false);
+    setActivePreviewIdx(0);
     setRejectNotice(null);
     setDetectedPlants([]);
     setDetectedFrameUrl(null);
@@ -445,7 +484,18 @@ export default function ScanScreen() {
       });
       if (shot?.uri) {
         const matchedSquareUri = await cropExactReticleSquare(shot.uri, true);
-        setPhotoUri(matchedSquareUri);
+        if (addingAngle && photoUri) {
+          setExtraPhotos((prev) => {
+            const next = [...prev, matchedSquareUri].slice(0, 2);
+            setActivePreviewIdx(next.length);
+            return next;
+          });
+          setAddingAngle(false);
+        } else {
+          setPhotoUri(matchedSquareUri);
+          setExtraPhotos([]);
+          setActivePreviewIdx(0);
+        }
       }
     } catch {
       setRejectNotice('Gagal mengambil gambar dari kamera. Silakan coba lagi.');
@@ -466,7 +516,18 @@ export default function ScanScreen() {
 
     if (!result.canceled && result.assets?.[0]?.uri) {
       const croppedUri = await cropExactReticleSquare(result.assets[0].uri, false);
-      setPhotoUri(croppedUri);
+      if (addingAngle && photoUri) {
+        setExtraPhotos((prev) => {
+          const next = [...prev, croppedUri].slice(0, 2);
+          setActivePreviewIdx(next.length);
+          return next;
+        });
+        setAddingAngle(false);
+      } else {
+        setPhotoUri(croppedUri);
+        setExtraPhotos([]);
+        setActivePreviewIdx(0);
+      }
     }
   };
 
@@ -476,7 +537,7 @@ export default function ScanScreen() {
     setRejectNotice(null);
 
     try {
-      const data = await classifyImage(photoUri);
+      const data = await classifyImage(photoUri, extraPhotos);
 
       if (!data.is_herbal || data.mode === 'rejected' || data.plants.length === 0) {
         setRejectNotice(
@@ -493,15 +554,54 @@ export default function ScanScreen() {
         return;
       }
 
+      const allCapturedPhotos = [photoUri, ...extraPhotos].filter(Boolean) as string[];
       const single = data.plants[0];
-      const resolvedPhoto = photoUri || single.scan_image_url || data.scan_image_url;
-      await saveLocalScanPhoto(single.slug, photoUri);
+      const cloudAngles = Array.isArray(single.scan_image_urls) && single.scan_image_urls.length > 0
+        ? single.scan_image_urls
+        : Array.isArray(data.scan_image_urls) && data.scan_image_urls.length > 0
+        ? data.scan_image_urls
+        : [];
+      const cloudPhoto = cloudAngles[0] || single.scan_image_url || data.scan_image_url || '';
+      const storedPrimary = cloudPhoto || (await saveLocalScanPhoto(single.slug, photoUri));
+      if (cloudPhoto) {
+        try {
+          await AsyncStorage.setItem(`herbal_scan_thumb_${single.slug}`, cloudPhoto);
+        } catch {}
+      }
+      const persistedAngles: string[] = [];
+
+      if (allCapturedPhotos.length > 1) {
+        for (let idx = 0; idx < allCapturedPhotos.length; idx += 1) {
+          const cloudAng = cloudAngles[idx];
+          const itemUri = cloudAng || (idx === 0 ? storedPrimary : await toPersistableUri(allCapturedPhotos[idx], 640));
+          if (itemUri) persistedAngles.push(itemUri);
+        }
+        try {
+          await AsyncStorage.setItem(
+            `herbal_scan_angles_${single.slug}`,
+            JSON.stringify(persistedAngles)
+          );
+        } catch {}
+      } else {
+        persistedAngles.push(storedPrimary);
+        try {
+          await AsyncStorage.removeItem(`herbal_scan_angles_${single.slug}`);
+        } catch {}
+      }
+
+      const displayPrimary = cloudPhoto || storedPrimary || photoUri;
+      setLatestScanSession({
+        slug: single.slug,
+        primaryPhoto: displayPrimary,
+        anglePhotos: persistedAngles,
+        timestamp: Date.now(),
+      });
 
       router.push({
         pathname: '/detail/[slug]',
         params: {
           slug: single.slug,
-          scannedImage: resolvedPhoto,
+          scannedImage: displayPrimary,
           confidence: String(single.confidence),
         },
       } as any);
@@ -626,7 +726,7 @@ export default function ScanScreen() {
     <View ref={screenRef} onLayout={handleSceneLayout} style={styles.screen}>
       <StatusBar barStyle="light-content" translucent backgroundColor="transparent" />
 
-      {photoUri ? (
+      {photoUri && !addingAngle ? (
         <View style={styles.previewContainer}>
           <BotanicalBackdrop tone="deep" />
 
@@ -653,7 +753,11 @@ export default function ScanScreen() {
               </Text>
             </GlassView>
 
-            <View style={{ width: 44 }} />
+            <TouchableOpacity activeOpacity={0.85} onPress={() => setGuideVisible(true)}>
+              <GlassView radius={22} intensity={45} style={styles.circleGlass} contentStyle={styles.circleInner}>
+                <Ionicons name="help-circle-outline" size={22} color="#bbf7d0" />
+              </GlassView>
+            </TouchableOpacity>
           </View>
 
           {/* Foto 1:1 di tengah */}
@@ -666,7 +770,16 @@ export default function ScanScreen() {
               ]}
             >
               <View style={styles.previewSquareCard}>
-                <Image source={{ uri: photoUri }} style={styles.fullMedia} resizeMode="cover" />
+                <Image
+                  source={{
+                    uri:
+                      [photoUri, ...extraPhotos][
+                        Math.min(activePreviewIdx, extraPhotos.length)
+                      ] || photoUri,
+                  }}
+                  style={styles.fullMedia}
+                  resizeMode="cover"
+                />
 
                 {isMultiAnnotatedMode &&
                   !analyzing &&
@@ -875,6 +988,104 @@ export default function ScanScreen() {
               </View>
             </View>
 
+            {!analyzing && !isMultiAnnotatedMode && (
+              <View style={{ width: cardSize, marginTop: 12 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  {[
+                    { idx: 0, label: '1. Daun', uri: photoUri },
+                    { idx: 1, label: '2. Batang', uri: extraPhotos[0] || null },
+                    { idx: 2, label: '3. Bunga', uri: extraPhotos[1] || null },
+                  ].map((slot) => {
+                    const isActive = activePreviewIdx === slot.idx;
+                    if (slot.uri) {
+                      return (
+                        <TouchableOpacity
+                          key={`angle-slot-${slot.idx}`}
+                          activeOpacity={0.85}
+                          onPress={() => setActivePreviewIdx(slot.idx)}
+                          style={{
+                            flex: 1,
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 6,
+                            padding: 5,
+                            borderRadius: 14,
+                            backgroundColor: isActive
+                              ? 'rgba(74, 222, 128, 0.24)'
+                              : 'rgba(255, 255, 255, 0.08)',
+                            borderWidth: 1.5,
+                            borderColor: isActive ? '#4ade80' : 'rgba(255, 255, 255, 0.16)',
+                          }}
+                        >
+                          <Image
+                            source={{ uri: slot.uri }}
+                            style={{ width: 34, height: 34, borderRadius: 9 }}
+                            resizeMode="cover"
+                          />
+                          <Text
+                            numberOfLines={1}
+                            style={{ flex: 1, color: '#ecfdf5', fontSize: 11, fontWeight: '700' }}
+                          >
+                            {slot.label}
+                          </Text>
+                          {slot.idx > 0 && (
+                            <TouchableOpacity
+                              hitSlop={8}
+                              onPress={() => {
+                                setExtraPhotos((prev) => prev.filter((_, i) => i !== slot.idx - 1));
+                                setActivePreviewIdx(0);
+                              }}
+                            >
+                              <Ionicons name="close-circle" size={16} color="#fca5a5" />
+                            </TouchableOpacity>
+                          )}
+                        </TouchableOpacity>
+                      );
+                    }
+                    return (
+                      <TouchableOpacity
+                        key={`angle-slot-${slot.idx}`}
+                        activeOpacity={0.85}
+                        onPress={() => setAddingAngle(true)}
+                        style={{
+                          flex: 1,
+                          height: 46,
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 4,
+                          borderRadius: 14,
+                          borderWidth: 1,
+                          borderStyle: 'dashed',
+                          borderColor: 'rgba(134, 239, 172, 0.45)',
+                          backgroundColor: 'rgba(15, 45, 28, 0.45)',
+                          paddingHorizontal: 6,
+                        }}
+                      >
+                        <Ionicons name="add-circle-outline" size={15} color="#86efac" />
+                        <Text
+                          numberOfLines={1}
+                          style={{ color: '#bbf7d0', fontSize: 11, fontWeight: '700' }}
+                        >
+                          {slot.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+                <Text
+                  style={{
+                    marginTop: 6,
+                    color: 'rgba(236, 253, 245, 0.72)',
+                    fontSize: 11,
+                    textAlign: 'center',
+                  }}
+                >
+                  1 foto untuk 1/banyak tanaman • Slot 2–3 khusus sudut lain dari 1 tanaman yang sama
+                </Text>
+              </View>
+            )}
+
             {rejectNotice && !analyzing && (
               <GlassView
                 radius={22}
@@ -1063,8 +1274,56 @@ export default function ScanScreen() {
             </View>
           </View>
 
-          {/* Bilah atas bersih: hanya tombol Flash di kanan atas */}
-          <View style={styles.topBarAbs}>
+          {/* Bilah atas kamera: tombol batal sudut / Panduan + Flash */}
+          <View
+            style={[
+              styles.topBarAbs,
+              { justifyContent: 'space-between' },
+            ]}
+          >
+            {addingAngle ? (
+              <TouchableOpacity
+                activeOpacity={0.85}
+                onPress={() => setAddingAngle(false)}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 6,
+                  paddingHorizontal: 14,
+                  paddingVertical: 10,
+                  borderRadius: 22,
+                  backgroundColor: 'rgba(8, 28, 17, 0.75)',
+                  borderWidth: 1,
+                  borderColor: 'rgba(134, 239, 172, 0.4)',
+                }}
+              >
+                <Ionicons name="arrow-back" size={16} color="#86efac" />
+                <Text style={{ color: '#ecfdf5', fontSize: 12, fontWeight: '700' }}>
+                  Sudut {extraPhotos.length + 2}/3 • Batal
+                </Text>
+              </TouchableOpacity>
+            ) : (
+              <TouchableOpacity
+                activeOpacity={0.85}
+                onPress={() => setGuideVisible(true)}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 6,
+                  paddingHorizontal: 13,
+                  paddingVertical: 10,
+                  borderRadius: 22,
+                  backgroundColor: 'rgba(8, 28, 17, 0.68)',
+                  borderWidth: 1,
+                  borderColor: 'rgba(134, 239, 172, 0.35)',
+                }}
+              >
+                <Ionicons name="help-circle-outline" size={18} color="#86efac" />
+                <Text style={{ color: '#ecfdf5', fontSize: 12.5, fontWeight: '700' }}>
+                  Panduan
+                </Text>
+              </TouchableOpacity>
+            )}
             <Animated.View style={{ transform: [{ scale: flashScale }] }}>
               <TouchableOpacity
                 activeOpacity={0.8}
@@ -1126,6 +1385,157 @@ export default function ScanScreen() {
           </View>
         </View>
       )}
+
+      <Modal
+        visible={guideVisible}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={closeScanGuide}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(3, 14, 8, 0.82)',
+            justifyContent: 'center',
+            paddingHorizontal: 20,
+          }}
+        >
+          <View
+            style={{
+              backgroundColor: '#0b2618',
+              borderRadius: 28,
+              padding: 20,
+              borderWidth: 1,
+              borderColor: 'rgba(134, 239, 172, 0.32)',
+            }}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 14 }}>
+              <View
+                style={{
+                  width: 44,
+                  height: 44,
+                  borderRadius: 15,
+                  backgroundColor: 'rgba(74, 222, 128, 0.16)',
+                  borderWidth: 1,
+                  borderColor: 'rgba(74, 222, 128, 0.38)',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Ionicons name="scan-outline" size={23} color="#4ade80" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: '#ffffff', fontSize: 17, fontWeight: '800' }}>
+                  Cara Pindai Agar Akurat
+                </Text>
+                <Text style={{ color: 'rgba(236, 253, 245, 0.72)', fontSize: 12, marginTop: 2 }}>
+                  Ikuti 3 tips singkat ini sebelum memotret tanaman
+                </Text>
+              </View>
+            </View>
+
+            <View style={{ gap: 10, marginBottom: 14 }}>
+              {[
+                {
+                  icon: 'sunny-outline',
+                  title: '1. Cahaya Terang & Jelas',
+                  desc: 'Foto di cahaya terang (hindari ruangan redup atau lampu kuning) agar corak dan warna daun terbaca tepat.',
+                },
+                {
+                  icon: 'layers-outline',
+                  title: '2. 1 Foto untuk Banyak Tanaman',
+                  desc: 'Untuk memindai 2–5 tanaman sekaligus dalam satu bingkai (deteksi kotak 2D), cukup ambil 1 foto saja.',
+                },
+                {
+                  icon: 'images-outline',
+                  title: '3. 2–3 Sudut untuk 1 Tanaman Sama',
+                  desc: 'Gunakan slot sudut tambahan (daun, batang, bunga) khusus untuk 1 tanaman yang sama agar spesies mirip tidak tertukar.',
+                },
+              ].map((tip) => (
+                <View
+                  key={tip.title}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'flex-start',
+                    gap: 11,
+                    backgroundColor: 'rgba(255, 255, 255, 0.06)',
+                    borderRadius: 18,
+                    padding: 12,
+                    borderWidth: 1,
+                    borderColor: 'rgba(255, 255, 255, 0.1)',
+                  }}
+                >
+                  <View
+                    style={{
+                      width: 32,
+                      height: 32,
+                      borderRadius: 11,
+                      backgroundColor: 'rgba(74, 222, 128, 0.14)',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      marginTop: 1,
+                    }}
+                  >
+                    <Ionicons name={tip.icon} size={17} color="#86efac" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: '#ecfdf5', fontSize: 13.5, fontWeight: '800' }}>
+                      {tip.title}
+                    </Text>
+                    <Text
+                      style={{
+                        color: 'rgba(236, 253, 245, 0.78)',
+                        fontSize: 12,
+                        lineHeight: 17,
+                        marginTop: 2,
+                      }}
+                    >
+                      {tip.desc}
+                    </Text>
+                  </View>
+                </View>
+              ))}
+            </View>
+
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 8,
+                backgroundColor: 'rgba(250, 204, 21, 0.12)',
+                borderRadius: 14,
+                paddingHorizontal: 12,
+                paddingVertical: 9,
+                borderWidth: 1,
+                borderColor: 'rgba(250, 204, 21, 0.28)',
+                marginBottom: 16,
+              }}
+            >
+              <Ionicons name="information-circle-outline" size={18} color="#fde047" />
+              <Text style={{ flex: 1, color: '#fef9c3', fontSize: 11.5, lineHeight: 16 }}>
+                Hasil pindai adalah referensi edukasi botani, bukan pengganti konsultasi atau diagnosis medis.
+              </Text>
+            </View>
+
+            <TouchableOpacity
+              activeOpacity={0.88}
+              onPress={closeScanGuide}
+              style={{
+                backgroundColor: '#4ade80',
+                borderRadius: 999,
+                paddingVertical: 14,
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Text style={{ color: '#052212', fontSize: 14.5, fontWeight: '800' }}>
+                Mengerti, Mulai Pindai
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }

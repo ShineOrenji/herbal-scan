@@ -46,7 +46,6 @@ const FILTER_DEFINITIONS: {
   icon: keyof typeof Ionicons.glyphMap;
 }[] = [
   { key: 'semua', label: 'Semua', icon: 'apps-outline' },
-  { key: 'terkurasi', label: 'Terkurasi', icon: 'checkmark-done-circle-outline' },
   { key: 'daun', label: 'Daun', icon: 'leaf-outline' },
   { key: 'rimpang', label: 'Rimpang & Akar', icon: 'flower-outline' },
   { key: 'buah_bunga', label: 'Buah & Bunga', icon: 'rose-outline' },
@@ -390,7 +389,7 @@ export default function SearchScreen() {
       if (def.key === 'terkurasi' && count === classifiedItems.length) {
         continue;
       }
-      if (def.key === 'semua' || count > 0) {
+      if (def.key === 'semua' || def.key === 'beracun' || count > 0) {
         result.push({
           key: def.key,
           label: def.label,
@@ -463,7 +462,6 @@ export default function SearchScreen() {
                 <Ionicons name="library-outline" size={13} color="#86efac" />
                 <Text style={styles.catalogPillText}>
                   {allHerbals.length} Spesies
-                  {curatedCount > 0 ? ` • ${curatedCount} Terkurasi` : ''}
                 </Text>
               </View>
             )}
@@ -537,6 +535,7 @@ export default function SearchScreen() {
                     }
                   />
                   <Text
+                    numberOfLines={1}
                     style={[
                       styles.chipText,
                       isToxicChip && !active && { color: '#fecaca' },
@@ -653,7 +652,11 @@ export default function SearchScreen() {
                       } as any)
                     }
                   >
-                    <GlassView radius={26} intensity={32} contentStyle={styles.cardInner}>
+                    <GlassView
+                      radius={26}
+                      intensity={32}
+                      contentStyle={styles.cardInner}
+                    >
                       <View style={[styles.media, { height: cardW * 0.88 }]}>
                         {resolvedImage ? (
                           <Image
@@ -662,16 +665,11 @@ export default function SearchScreen() {
                             resizeMode="cover"
                           />
                         ) : (
-                          <View
-                            style={[
-                              styles.mediaFallback,
-                              meta.isToxic && { backgroundColor: 'rgba(239, 68, 68, 0.22)' },
-                            ]}
-                          >
+                          <View style={styles.mediaFallback}>
                             <Ionicons
-                              name={meta.isToxic ? 'warning' : 'leaf'}
+                              name="leaf"
                               size={38}
-                              color={meta.isToxic ? '#fca5a5' : '#4ade80'}
+                              color="#4ade80"
                             />
                           </View>
                         )}
