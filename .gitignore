@@ -1,2 +1,4 @@
 ml/dataset/
 .vercel
+.env*
+backend/.env*
