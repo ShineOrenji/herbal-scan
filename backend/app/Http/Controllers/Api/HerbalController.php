@@ -300,11 +300,8 @@ class HerbalController extends Controller
             ->limit(60)
             ->get()
             ->map(function (ScanHistory $history) use ($hostUrl) {
-                $fullPhotoUrl = !empty($history->image_path)
-                    ? (str_starts_with($history->image_path, 'http') ? $history->image_path : $hostUrl . '/storage/' . ltrim($history->image_path, '/'))
-                    : null;
-
-                $validScanUrl = ($fullPhotoUrl && !str_contains($fullPhotoUrl, '/storage/')) ? $fullPhotoUrl : null;
+                $scanAngleUrls = $this->decodeHistoryImagePaths($history->image_path, $hostUrl);
+                $validScanUrl = $scanAngleUrls[0] ?? null;
                 $plantName = $history->herbal?->name ?: Str::headline((string) $history->detected_slug);
 
                 return [
@@ -313,6 +310,7 @@ class HerbalController extends Controller
                     'confidence_score' => round((float) $history->confidence_score),
                     'image_url' => $validScanUrl ?: $history->herbal?->image_url,
                     'scan_image_url' => $validScanUrl,
+                    'scan_image_urls' => $scanAngleUrls,
                     'catalog_image_url' => $history->herbal?->image_url,
                     'created_at' => $history->created_at?->toISOString(),
                     'plant_name' => $plantName,
@@ -379,6 +377,8 @@ class HerbalController extends Controller
 
         $request->validate([
             'image' => ['required', 'image', 'mimes:jpg,jpeg,png,webp', 'max:20480'],
+            'images' => ['nullable', 'array', 'max:3'],
+            'images.*' => ['image', 'mimes:jpg,jpeg,png,webp', 'max:20480'],
         ]);
 
         $hostUrl = rtrim($request->getSchemeAndHttpHost(), '/');
@@ -394,8 +394,23 @@ class HerbalController extends Controller
             ->get()
             ->toArray();
 
+        $extraImagePaths = [];
+        if ($request->hasFile('images')) {
+            foreach ((array) $request->file('images') as $extraFile) {
+                if ($extraFile && $extraFile->isValid()) {
+                    $p = $extraFile->getRealPath();
+                    if ($p && $p !== $fullImagePath && @getimagesize($p) !== false) {
+                        $extraImagePaths[] = $p;
+                    }
+                }
+                if (count($extraImagePaths) >= 2) {
+                    break;
+                }
+            }
+        }
+
         try {
-            $vision = $this->visionService->identifyPlant($fullImagePath, $knownSpecies);
+            $vision = $this->visionService->identifyPlant($fullImagePath, $knownSpecies, $extraImagePaths);
         } catch (\Throwable $visionError) {
             Log::warning('Vision AI gagal, mencoba fallback TFLite offline: ' . $visionError->getMessage());
 
@@ -474,6 +489,7 @@ class HerbalController extends Controller
         $validPlantsPayload = [];
         $seenSlugsInFrame = [];
         $scanFrameUrl = '';
+        $scanFrameUrls = [];
 
         $lowConfMsg = null;
 
@@ -494,13 +510,24 @@ class HerbalController extends Controller
             $seenSlugsInFrame[$herbal->slug] = true;
 
             if ($publicScanPath === null) {
-                try {
-                    $publicScanPath = app(\App\Services\CloudinaryService::class)->upload($fullImagePath, 'herbal-scan/history_scans');
-                } catch (\Throwable $e) {
-                    \Illuminate\Support\Facades\Log::warning('Cloudinary upload dilewati: ' . $e->getMessage());
-                    $publicScanPath = '';
+                $cloudinary = app(\App\Services\CloudinaryService::class);
+                $uploadedAngles = [];
+                $pathsToUpload = array_values(array_filter(array_merge([$fullImagePath], array_slice($extraImagePaths, 0, 2))));
+
+                foreach ($pathsToUpload as $anglePath) {
+                    try {
+                        $uUrl = $cloudinary->upload($anglePath, 'herbal-scan/history_scans');
+                        if (!empty($uUrl)) {
+                            $uploadedAngles[] = $uUrl;
+                        }
+                    } catch (\Throwable $e) {
+                        \Illuminate\Support\Facades\Log::warning('Cloudinary upload sudut dilewati: ' . $e->getMessage());
+                    }
                 }
-                $scanFrameUrl = $publicScanPath;
+
+                $scanFrameUrls = $uploadedAngles;
+                $scanFrameUrl = $uploadedAngles[0] ?? '';
+                $publicScanPath = $this->encodeHistoryImagePaths($uploadedAngles);
             }
 
             $history = $userId !== null
@@ -513,7 +540,8 @@ class HerbalController extends Controller
                 (bool) $herbal->is_toxic,
                 $plantData['box_2d'] ?? null,
                 $history,
-                $scanFrameUrl
+                $scanFrameUrl,
+                $scanFrameUrls
             );
         }
 
@@ -545,7 +573,8 @@ class HerbalController extends Controller
         return $this->formatSuccessResponse(
             $validPlantsPayload,
             'hybrid_vision_inaturalist_gbif',
-            $scanFrameUrl
+            $scanFrameUrl,
+            $scanFrameUrls
         );
     }
 
@@ -568,7 +597,8 @@ class HerbalController extends Controller
         $slugCandidates = array_values(array_unique(array_filter([$rawSlug, $coreSlug, 'daun_' . $coreSlug, $rawSlug . '_beracun'])));
         $herbal = Herbal::whereIn('slug', $slugCandidates)->first();
 
-        if (!$herbal && $canonicalScientific !== '') {
+        $isDistinctCultivar = str_contains($rawSlug, 'aglonema_merah') || str_contains($rawSlug, 'aglonema_pink');
+        if (!$herbal && !$isDistinctCultivar && $canonicalScientific !== '' && !str_ends_with(strtolower($canonicalScientific), ' hybrid')) {
             $sciParts = array_values(array_filter(explode(' ', $canonicalScientific)));
             if (count($sciParts) >= 2) {
                 $herbal = Herbal::where('scientific_name', 'LIKE', "{$sciParts[0]}%{$sciParts[1]}%")->first();
@@ -649,8 +679,13 @@ class HerbalController extends Controller
         bool $isToxic,
         ?array $box2d,
         ?ScanHistory $history,
-        string $scanFrameUrl
+        string $scanFrameUrl,
+        array $scanFrameUrls = []
     ): array {
+        $resolvedUrls = !empty($scanFrameUrls)
+            ? $scanFrameUrls
+            : ($scanFrameUrl !== '' ? [$scanFrameUrl] : []);
+
         return [
             'slug' => $herbal->slug,
             'name' => $herbal->name,
@@ -661,6 +696,7 @@ class HerbalController extends Controller
             'box_2d' => $box2d,
             'reference_image_url' => $herbal->image_url,
             'scan_image_url' => $scanFrameUrl,
+            'scan_image_urls' => $resolvedUrls,
             'history_id' => $history?->id,
         ];
     }
@@ -698,6 +734,89 @@ class HerbalController extends Controller
         ]);
     }
 
+    private function encodeHistoryImagePaths(array $urls): string
+    {
+        $clean = array_values(array_unique(array_filter(array_map('trim', $urls))));
+        if (empty($clean)) {
+            return '';
+        }
+        if (count($clean) === 1) {
+            return $clean[0];
+        }
+
+        $marker = '/image/upload/';
+        $firstPos = strpos($clean[0], $marker);
+        if ($firstPos !== false) {
+            $prefix = substr($clean[0], 0, $firstPos + strlen($marker));
+            $rels = [];
+            $allSharePrefix = true;
+            foreach ($clean as $u) {
+                if (str_starts_with($u, $prefix)) {
+                    $rels[] = substr($u, strlen($prefix));
+                } else {
+                    $allSharePrefix = false;
+                    break;
+                }
+            }
+            if ($allSharePrefix) {
+                $packed = 'multi::' . $prefix . '::' . implode('|', $rels);
+                if (strlen($packed) <= 250) {
+                    return $packed;
+                }
+            }
+        }
+
+        $joined = implode('|', $clean);
+        return strlen($joined) <= 250 ? $joined : $clean[0];
+    }
+
+    private function decodeHistoryImagePaths(?string $storedPath, string $hostUrl = ''): array
+    {
+        $raw = trim((string) $storedPath);
+        if ($raw === '') {
+            return [];
+        }
+
+        $urls = [];
+        if (str_starts_with($raw, 'multi::')) {
+            $rest = substr($raw, 7);
+            $sep = strpos($rest, '::');
+            if ($sep !== false) {
+                $prefix = substr($rest, 0, $sep);
+                $tail = substr($rest, $sep + 2);
+                foreach (explode('|', $tail) as $rel) {
+                    $rel = trim($rel);
+                    if ($rel !== '') {
+                        $urls[] = $prefix . $rel;
+                    }
+                }
+            }
+        } elseif (str_contains($raw, '|http')) {
+            foreach (explode('|', $raw) as $part) {
+                $part = trim($part);
+                if ($part !== '') {
+                    $urls[] = $part;
+                }
+            }
+        } else {
+            $urls[] = $raw;
+        }
+
+        $resolved = [];
+        foreach ($urls as $u) {
+            if (str_starts_with($u, 'http')) {
+                $resolved[] = $u;
+            } elseif ($hostUrl !== '') {
+                $full = $hostUrl . '/storage/' . ltrim($u, '/');
+                if (!str_contains($full, '/storage/')) {
+                    $resolved[] = $full;
+                }
+            }
+        }
+
+        return array_values(array_unique($resolved));
+    }
+
     private function deleteFileIfUnused(?string $imagePath, int $excludeHistoryId): void
     {
         if (empty($imagePath)) {
@@ -709,9 +828,15 @@ class HerbalController extends Controller
             ->exists();
 
         if (!$stillUsed) {
-            if (str_starts_with($imagePath, 'http')) {
-                app(\App\Services\CloudinaryService::class)->deleteByUrl($imagePath);
-            } else {
+            $urls = $this->decodeHistoryImagePaths($imagePath);
+            if (!empty($urls)) {
+                $cloudinary = app(\App\Services\CloudinaryService::class);
+                foreach ($urls as $u) {
+                    if (str_starts_with($u, 'http')) {
+                        $cloudinary->deleteByUrl($u);
+                    }
+                }
+            } elseif (!str_starts_with($imagePath, 'http')) {
                 Storage::disk('public')->delete($imagePath);
             }
         }
@@ -720,10 +845,14 @@ class HerbalController extends Controller
     private function formatSuccessResponse(
         array $plants,
         string $source,
-        string $scanFrameUrl
+        string $scanFrameUrl,
+        array $scanFrameUrls = []
     ): JsonResponse {
         $primary = $plants[0];
         $mode = count($plants) > 1 ? 'multiple' : 'single';
+        $resolvedUrls = !empty($scanFrameUrls)
+            ? $scanFrameUrls
+            : ($scanFrameUrl !== '' ? [$scanFrameUrl] : []);
 
         $top3 = array_map(fn ($p) => [
             'slug' => $p['slug'],
@@ -744,6 +873,7 @@ class HerbalController extends Controller
             'source' => $source,
             'history_id' => $primary['history_id'],
             'scan_image_url' => $scanFrameUrl,
+            'scan_image_urls' => $resolvedUrls,
         ];
 
         return response()->json([

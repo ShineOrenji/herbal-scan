@@ -10,7 +10,7 @@ use RuntimeException;
 
 class HerbalVisionService
 {
-    public function identifyPlant(string $imagePath, array $knownSpecies = []): array
+    public function identifyPlant(string $imagePath, array $knownSpecies = [], array $extraImagePaths = []): array
     {
         if (!file_exists($imagePath)) {
             throw new RuntimeException('File gambar tidak ditemukan di server.');
@@ -26,12 +26,27 @@ class HerbalVisionService
         $mimeType = $optimized['mime_type'];
         $rawBytes = $optimized['bytes'];
 
+        $extraOptimized = [];
+        foreach (array_slice($extraImagePaths, 0, 2) as $extraPath) {
+            if (is_string($extraPath) && file_exists($extraPath)) {
+                try {
+                    $extraOptimized[] = $this->prepareOptimizedImage($extraPath);
+                } catch (\Throwable) {
+                    // Lewati foto tambahan jika gagal dibaca
+                }
+            }
+        }
+
         $plantNetKeys = $this->resolvePlantNetKeys();
         $engineTag = empty($plantNetKeys) ? 'gemini_only' : 'hybrid_pn_gemini';
 
-        // Cache v6 dengan normalisasi nama lokal Indonesia & fokus objek jarak jauh
-        $normalizedHash = hash('sha256', $base64Image . '_' . $engineTag);
-        $cacheKey = "herbal_vision_pool_v28_{$normalizedHash}";
+        $hashSeed = $base64Image . '_' . $engineTag;
+        if (!empty($extraOptimized)) {
+            $extraHashPart = implode('_', array_map(fn ($e) => substr(hash('sha256', $e['data']), 0, 16), $extraOptimized));
+            $hashSeed = $base64Image . '_' . $extraHashPart . '_' . $engineTag;
+        }
+        $normalizedHash = hash('sha256', $hashSeed);
+        $cacheKey = "herbal_vision_pool_v31_{$normalizedHash}";
         $cached = Cache::get($cacheKey);
         if (is_array($cached) && !empty($cached['detected_plants'])) {
             return $cached;
@@ -39,7 +54,7 @@ class HerbalVisionService
 
         $plantNetCandidates = [];
         if (!empty($plantNetKeys)) {
-            $plantNetCandidates = $this->queryPlantNetCandidates($rawBytes, $mimeType, $plantNetKeys);
+            $plantNetCandidates = $this->queryPlantNetCandidates($rawBytes, $mimeType, $plantNetKeys, $extraOptimized);
         }
 
         $plantNetHint = '';
@@ -69,7 +84,9 @@ class HerbalVisionService
         $prompt = <<<PROMPT
 Anda adalah ahli taksonomi botani global, agronomi, dan etnofarmakologi. Tugas Anda mengidentifikasi spesies tumbuhan apa pun di dunia (tanaman herbal, tanaman buah, sayuran, tanaman hias, bonsai, maupun tumbuhan liar) secara presisi tinggi dalam kondisi dan sudut kamera apa pun. Kembalikan HANYA JSON valid.
 
-{$plantNetHint}{$knownHint}ATURAN PENAMAAN INDONESIA: Kolom common_name_id WAJIB memakai nama populer Bahasa Indonesia yang dikenal luas (contoh: Loa, Anggur, Sirih, Sambiloto). DILARANG memakai nama Inggris/asing (seperti Crattock, Cluster fig, Puero) atau nama Latin di common_name_id.
+{$plantNetHint}{$knownHint}ANALISIS MULTI-SUDUT (JIKA ADA >1 FOTO): Jika pengguna mengirimkan 2–3 foto dari spesimen yang sama (Foto 1: Daun/Utama, Foto 2: Batang/Ranting, Foto 3: Bunga/Buah), gabungkan seluruh ciri morfologi dari semua sudut tersebut (bulu halus batang, getah, susunan tangkai, bunga/buah) untuk mengunci satu spesies paling akurat.
+
+ATURAN PENAMAAN INDONESIA: Kolom common_name_id WAJIB memakai nama populer Bahasa Indonesia yang dikenal luas (contoh: Loa, Anggur, Sirih, Sambiloto). DILARANG memakai nama Inggris/asing (seperti Crattock, Cluster fig, Puero) atau nama Latin di common_name_id.
 
 ATURAN UTAMA ANTI-BIAS & PEMBACAAN SEGALA JARAK KAMERA:
 1. **Deteksi Single & Multi-Spesimen (1 hingga 5 Tanaman dalam 1 Bingkai)**:
@@ -82,6 +99,32 @@ ATURAN UTAMA ANTI-BIAS & PEMBACAAN SEGALA JARAK KAMERA:
   - **Bentuk & Lekukan Tepi Daun (`leaf_lobes_and_margin`)**: Periksa apakah berlekuk menjari (*palmately lobed* seperti Daun Tin *Ficus carica*, Anggur, Pepaya, Singkong) atau utuh tanpa lekukan (*unlobed* seperti Loa *Ficus racemosa*, Sancang *Premna*, Saeng Simbar *Serissa*, Hokianti *Ehretia*).
   - **Pola Pertulangan & Tekstur (`venation_and_surface`)**: Periksa tulang daun (menyirip, menjari, melengkung, sejajar) dan tekstur permukaan (mengilap, berbulu halus, berbintik putih mikro, atau tebal berdaging).
   - **Pembeda Spesies Mirip & Bonsai Populer (`lookalike_differentiation`)**:
+    - **Aglonema Merah / Pink (*Aglaonema rotundum* / *Aglaonema costatum* / kultivar *Red Anjamani* / *Lady Valentine*) vs Sri Rejeki Hijau (*Dieffenbachia seguine* / *Aglaonema commutatum*)**:
+      - *Aglonema Merah / Pink*: Helai daun bulat telur-lonjong dengan corak/tulang daun/pinggiran berwarna **merah muda (pink), merah tua, atau magenta** yang kontras di atas hijau; tangkai daun sering bersemu merah muda/putih. WAJIB identifikasi sebagai **`Aglonema Merah / Pink (Beracun)`** (`scientific_name`: `"Aglaonema rotundum"` atau `"Aglaonema hybrid"`, `is_toxic`: true), JANGAN disamakan dengan `"Sri Rejeki"` hijau.
+      - *Sri Rejeki (Dieffenbachia / Aglaonema hijau-perak)*: Helai daun hijau dengan bercak/garis **putih kehijauan atau perak** tanpa dominasi warna pink/merah; mengandung kristal kalsium oksalat (`is_toxic`: true).
+    - **Anggur Budidaya (*Vitis vinifera* / *Vitis labrusca*) vs Anggur Liar / Galing / Moonseed (*Cayratia trifolia*, *Ampelopsis*, *Menispermum*)**:
+      - *Anggur Budidaya (Vitis)*: Daun tunggal berlekuk menjari (3–5 cuping) bertepi bergerigi kasar, sulur bercabang tumbuh berhadapan dengan tangkai daun pada batang berkayu; aman (`is_toxic`: false).
+      - *Anggur Liar / Galing / Lakum (Cayratia trifolia)*: Daun majemuk beranak daun 3 (*trifoliate*) bertepi bergerigi, buah beri kecil hitam keunguan yang menimbulkan rasa gatal/iritasi tenggorokan (`is_toxic`: true, identifikasi sebagai **`Anggur Liar / Galing (Beracun)`**).
+      - *Moonseed (Menispermum)*: Tangkai daun menempel agak ke dalam helai bawah (*peltate*), daun berlekuk dangkal tanpa gerigi tajam, buah/biji beracun (`is_toxic`: true).
+    - **Talas Konsumsi (*Colocasia esculenta*) vs Sente / Keladi Hias Beracun (*Alocasia macrorrhizos*, *Caladium bicolor*)**:
+      - *Talas (Colocasia)*: Tangkai daun menempel di bagian dalam permukaan bawah helai daun (*peltate*), daun hijau polos lembut dengan ujung mengarah ke bawah; aman setelah dimasak matang (`is_toxic`: false).
+      - *Sente / Keladi Hias (Alocasia / Caladium)*: Pangkal daun terbelah tajam hingga ke titik tangkai (*sagittate*), ujung daun mendongak ke atas atau bercorak merah/putih mencolok; beracun (`is_toxic`: true).
+    - **Sirih Hijau (*Piper betle*) vs Sirih Merah (*Piper ornatum* / *Piper crocatum*) vs Sirih Cina (*Peperomia pellucida*)**:
+      - *Sirih Merah*: Permukaan atas hijau keperakan dengan tulang daun merah-keunguan, permukaan bawah daun berwarna merah marun/ungu tua.
+      - *Sirih Cina / Ketumpang Air*: Terna kecil lunak berbatang bening berair, daun kecil berbentuk hati tipis mengilap.
+    - **Kunyit (*Curcuma longa*) vs Temulawak (*Curcuma zanthorrhiza*) vs Jahe (*Zingiber officinale*)**:
+      - *Temulawak*: Daun lebar dengan pita/garis ungu kecokelatan di sepanjang tulang tengah daun.
+      - *Kunyit*: Daun hijau polos lebih lebar tanpa garis ungu, rimpang jingga pekat.
+      - *Jahe*: Daun sempit memanjang seperti pita/bambu.
+    - **Pandan Wangi (*Pandanus amaryllifolius*) vs Bakung Beracun (*Crinum asiaticum*)**:
+      - *Pandan Wangi*: Daun pita beraroma wangi khas dengan tulang tengah cekung tajam; aman (`is_toxic`: false).
+      - *Bakung (Crinum)*: Daun lebih tebal berdaging tanpa aroma pandan, berumbi lapis besar, getah beracun (`is_toxic`: true).
+    - **Anting Putri (*Wrightia religiosa*) vs Melati Putih (*Jasminum sambac*)**:
+      - *Anting Putri (Wrightia religiosa / Water Jasmine)*: Perdu/bonsai berkayu dengan ranting cokelat-keabuan ramping, pasangan daun berhadapan kecil-lonjong berujung meruncing (sering berwarna hijau kekuningan/kuning emas pada kultivar varigata), tulang daun menyirip halus melengkung, serta bunga putih menggantung ke bawah. Jika cocok dengan ciri ini, identifikasi sebagai **Anting Putri (*Wrightia religiosa*)**, JANGAN diterjemahkan sebagai Melati Putih hanya karena nama Inggrisnya *Water Jasmine*.
+      - *Melati Putih (Jasminum sambac)*: Perdu merambat/setengah memanjat berbatang hijau berbulu halus, daun bulat telur lebar mengilap berujung tumpul/agak runcing dengan tulang daun melengkung menonjol, serta bunga putih bertumpuk tegak beraroma sangat wangi.
+    - **Daun Dewa (*Gynura divaricata*) vs Jonghe / Sintrong (*Crassocephalum crepidioides*)**:
+      - *Daun Dewa (Gynura divaricata)*: Bunga bonggol **tegak menghadap ke atas** berwarna kuning cerah hingga kuning-jingga; helai daun **tebal berdaging (semi-sukulen)** dengan permukaan berbulu halus beludru, batang berdaging sering bersemu ungu dan berumbi. Jika foto bunga tegak kuning-jingga atau batang/daun berdaging terlihat, pilih **Daun Dewa (*Gynura divaricata*)** (`is_toxic: false`), JANGAN terkecoh kandidat gulma *Crassocephalum crepidioides* dari Pl@ntNet.
+      - *Jonghe / Sintrong (Crassocephalum crepidioides)*: Bunga bonggol berbentuk tabung silindris yang **merunduk/menunduk ke bawah** dengan ujung merah bata/jingga kecokelatan; daun **tipis seperti kertas (tidak berdaging)** dengan tepi bergerigi tajam tidak beraturan dan batang lunak berongga tanpa umbi.
     - **Pepaya Muda (*Carica papaya*) vs Ginseng Jawa/Penyu (*Talinum paniculatum*)**:
       - *Pepaya (Carica papaya)*: Walau masih bibit/kecil, daun pepaya sudah berlekuk menjari (3–7 cuping menjari dengan tulang daun utama memancar pucat dari pangkal tangkai panjang berongga). JANGAN pernah mengidentifikasi daun pepaya muda sebagai Ginseng Penyu/Ginseng Jawa (yang daunnya kecil utuh tanpa lekukan, tebal berdaging seperti sendok).
     - **Kumis Kucing (*Orthosiphon aristatus*) vs Sembung/Jaka Tua (*Blumea balsamifera*)**:
@@ -170,15 +213,26 @@ PROMPT;
                 $payload = [
                     'contents' => [
                         [
-                            'parts' => [
-                                ['text' => $prompt],
+                            'parts' => array_merge(
                                 [
-                                    'inline_data' => [
-                                        'mime_type' => $mimeType,
-                                        'data' => $base64Image,
+                                    ['text' => $prompt],
+                                    [
+                                        'inline_data' => [
+                                            'mime_type' => $mimeType,
+                                            'data' => $base64Image,
+                                        ],
                                     ],
                                 ],
-                            ],
+                                array_map(
+                                    fn ($item) => [
+                                        'inline_data' => [
+                                            'mime_type' => $item['mime_type'],
+                                            'data' => $item['data'],
+                                        ],
+                                    ],
+                                    $extraOptimized
+                                )
+                            ),
                         ],
                     ],
                     'generationConfig' => $genConfig,
@@ -308,7 +362,7 @@ PROMPT;
         ];
     }
 
-    private function queryPlantNetCandidates(string $rawBytes, string $mimeType, array $plantNetKeys): array
+    private function queryPlantNetCandidates(string $rawBytes, string $mimeType, array $plantNetKeys, array $extraOptimized = []): array
     {
         $totalKeys = count($plantNetKeys);
         $startIndex = ((int) Cache::increment('herbal_plantnet_key_rr')) % $totalKeys;
@@ -324,15 +378,22 @@ PROMPT;
                 $url = 'https://my-api.plantnet.org/v2/identify/all?api-key=' . urlencode($pnKey)
                     . '&no-reject=true&lang=id';
 
-                $response = Http::withOptions([
+                $pending = Http::withOptions([
                     'force_ip_resolve' => 'v4',
                 ])
                     ->connectTimeout(3)
                     ->timeout(6)
-                    ->attach('images', $rawBytes, "specimen.{$ext}")
-                    ->post($url, [
-                        'organs' => 'auto',
-                    ]);
+                    ->attach('images', $rawBytes, "specimen_1.{$ext}");
+
+                foreach ($extraOptimized as $eIdx => $extraItem) {
+                    $eExt = str_contains($extraItem['mime_type'], 'png') ? 'png' : 'jpg';
+                    $pending = $pending->attach('images', $extraItem['bytes'], 'specimen_' . ($eIdx + 2) . ".{$eExt}");
+                }
+
+                $response = $pending->post(
+                    $url,
+                    empty($extraOptimized) ? ['organs' => 'auto'] : []
+                );
 
                 if ($response->successful()) {
                     $results = $response->json('results');
@@ -611,6 +672,56 @@ return $candidates;
                 }
             }
 
+            $localLower = strtolower(trim((string) ($plant['local_name'] ?? '')));
+            $isPinkOrRedAglaonema = (
+                (str_contains($sci, 'aglaonema') || str_contains($common, 'aglonema') || str_contains($common, 'aglaonema') || str_contains($localLower, 'aglonema'))
+                && (
+                    str_contains($sci, 'rotundum')
+                    || str_contains($sci, 'costatum')
+                    || str_contains($common, 'pink')
+                    || str_contains($common, 'merah')
+                    || str_contains($common, 'red')
+                    || str_contains($common, 'anjamani')
+                    || str_contains($common, 'valentine')
+                    || str_contains($common, 'sumatra')
+                    || str_contains($localLower, 'pink')
+                    || str_contains($localLower, 'merah')
+                )
+            );
+
+            if ($isPinkOrRedAglaonema) {
+                $plant['is_toxic'] = true;
+                $plant['common_name_id'] = 'Aglonema Merah / Pink (Beracun)';
+                if ($sci === '' || $sci === 'aglaonema' || str_contains($sci, 'dieffenbachia')) {
+                    $plant['scientific_name'] = 'Aglaonema rotundum';
+                }
+                $plant['local_name'] = 'Aglonema Pink, Aglonema Merah, Sri Rejeki Merah, Chinese Evergreen';
+                if (trim((string) ($plant['safety_warning'] ?? '')) === '') {
+                    $plant['safety_warning'] = 'Seluruh bagian tanaman mengandung kristal kalsium oksalat (raphides) yang dapat menyebabkan iritasi mulut, tenggorokan, dan saluran cerna jika tertelan. Jauhkan dari anak-anak dan hewan peliharaan.';
+                }
+            } elseif (
+                str_contains($sci, 'dieffenbachia')
+                || (str_contains($sci, 'aglaonema') && !str_contains($common, 'beracun'))
+            ) {
+                $plant['is_toxic'] = true;
+                $plant['common_name_id'] = 'Sri Rejeki (Beracun)';
+                if (trim((string) ($plant['local_name'] ?? '')) === '') {
+                    $plant['local_name'] = 'Sri Rejeki, Daun Bahagia, Dieffenbachia';
+                }
+            }
+
+            if (
+                str_contains($sci, 'cayratia')
+                || str_contains($sci, 'ampelopsis')
+                || str_contains($sci, 'parthenocissus')
+                || str_contains($sci, 'menispermum')
+            ) {
+                $plant['is_toxic'] = true;
+                $plant['common_name_id'] = 'Anggur Liar / Galing (Beracun)';
+                $plant['local_name'] = 'Anggur Liar, Galing, Lakum, Moonseed';
+                $plant['safety_warning'] = 'Tumbuhan rambat kerabat anggur liar ini mengandung senyawa/kristal iritan yang beracun jika dikonsumsi. Jangan disamakan dengan anggur budidaya (Vitis vinifera).';
+            }
+
             if (
                 str_starts_with($sci, 'ficus racemosa')
                 || str_contains($common, 'crattock')
@@ -713,6 +824,27 @@ return $candidates;
     private function normalizeSpeciesIdentity(array &$plant): void
     {
         $sciLower = strtolower($plant['scientific_name']);
+
+        $commonLower = strtolower($plant['common_name_id']);
+        $localLower = strtolower($plant['local_name']);
+        if (
+            (str_contains($sciLower, 'aglaonema') || str_contains($commonLower, 'aglonema') || str_contains($commonLower, 'aglaonema'))
+            && (
+                str_contains($sciLower, 'rotundum')
+                || str_contains($sciLower, 'costatum')
+                || str_contains($commonLower, 'pink')
+                || str_contains($commonLower, 'merah')
+                || str_contains($commonLower, 'anjamani')
+                || str_contains($commonLower, 'valentine')
+                || str_contains($localLower, 'pink')
+                || str_contains($localLower, 'merah')
+            )
+        ) {
+            $plant['is_toxic'] = true;
+            $plant['common_name_id'] = 'Aglonema Merah / Pink (Beracun)';
+            $plant['local_name'] = 'Aglonema Pink, Aglonema Merah, Sri Rejeki Merah, Chinese Evergreen';
+            return;
+        }
 
         if (str_contains($sciLower, 'cycas revoluta')) {
             $plant['is_toxic'] = true;

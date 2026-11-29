@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
+  Modal,
   RefreshControl,
   ScrollView,
   StatusBar,
@@ -18,6 +19,7 @@ import * as ClassifierModule from '../../services/classifier';
 import { HerbalItem } from '../../types/herbal';
 import BotanicalBackdrop from '../../components/BotanicalBackdrop';
 import HerbBotModal from '../../components/HerbBotModal';
+import HerbBotBanner from '../../components/HerbBotBanner';
 import {
   C,
   R,
@@ -26,12 +28,8 @@ import {
   glass,
 } from '../../constants/herbalTheme';
 import AntDesign from '@expo/vector-icons/AntDesign';
-import {ImageSourcePropType} from 'react-native';
 
 type FilterCategory = 'all' | 'safe' | 'toxic' | 'leaf' | 'journal';
-
-// Logo HerbBOT
-const BOT_AVATAR_SOURCE: ImageSourcePropType | null = require('../../assets/herbbot.png');
 
 function deepExtractArray(raw: any, depth = 0): any[] {
   if (!raw || depth > 4) return [];
@@ -133,6 +131,7 @@ const HOME_CATALOG_CACHE_KEY = "herbal_home_catalog_cache_v1";
 const HERBAL_LOGO = require('../../assets/herbal_icon.png');
 
 export default function HomeScreen() {
+  const [aboutVisible, setAboutVisible] = useState(false);
   const router = useRouter();
   const [allHerbals, setAllHerbals] = useState<HerbalItem[]>([]);
   const [activeFilter, setActiveFilter] = useState<FilterCategory>('all');
@@ -322,14 +321,17 @@ export default function HomeScreen() {
           <View style={styles.brandRow}>
             <Image source={HERBAL_LOGO} resizeMode="contain" style={styles.logoImg} />
 
-            <Text style={styles.brandText}>Herbal<Text style={styles.brandTitleBold}>Scan</Text> Botani</Text>
+            <Text style={styles.brandText}>HerbalScan Botani</Text>
           </View>
 
           <TouchableOpacity
-            style={styles.glassIconCircle}
-            onPress={() => router.push('/(tabs)/history')}
+            activeOpacity={0.85}
+            style={styles.aboutPillBtn}
+            onPress={() => setAboutVisible(true)}
+            accessibilityLabel="Tentang Aplikasi HerbalScan"
           >
-            <Ionicons name="time-outline" size={20} color="#ecfdf5" />
+            <Ionicons name="information-circle-outline" size={18} color="#86efac" />
+            <Text style={styles.aboutPillText}>Tentang</Text>
           </TouchableOpacity>
         </View>
 
@@ -390,44 +392,7 @@ export default function HomeScreen() {
           </View>
         </TouchableOpacity>
 
-        <TouchableOpacity
-          activeOpacity={0.88}
-          style={[
-            styles.wideCard,
-            {
-              marginBottom: 18,
-              borderColor: "rgba(134, 239, 172, 0.38)",
-              ...glass,
-            },
-          ]}
-          onPress={() => setBotVisible(true)}
-        >
-          <View style={styles.wideTextCol}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 2 }}>
-              <Text style={styles.wideTitle}>Tanya HerbBOT AI</Text>
-              <View
-                style={{
-                  backgroundColor: "#4ade80",
-                  paddingHorizontal: 7,
-                  paddingVertical: 1.5,
-                  borderRadius: 6,
-                }}
-              >
-                <Text style={{ color: "#052212", fontSize: 9.5, fontWeight: "800" }}>AI</Text>
-              </View>
-            </View>
-            <Text style={styles.wideSub}>
-              Konsultasi khasiat tanaman, cara pengolahan aman, dan perbandingan herbal secara interaktif.
-            </Text>
-          </View>
-
-          {/* Logo HerbBOT di kanan — ganti ikon di dalam View ini dengan <Image source={...} /> jika ilustrasi sudah siap */}
-          {BOT_AVATAR_SOURCE ? (
-          <Image source={BOT_AVATAR_SOURCE} style={styles.avatarImg} resizeMode="cover" />
-        ) : (
-          <Ionicons name="sparkles" size={26} color={C.white} />
-        )}
-        </TouchableOpacity>
+        <HerbBotBanner onPress={() => setBotVisible(true)} />
 
         {/* CTA utama */}
         <TouchableOpacity
@@ -458,7 +423,7 @@ export default function HomeScreen() {
                   <TouchableOpacity
                     key={`feat-${item.slug || idx}`}
                     activeOpacity={0.88}
-                    style={styles.featuredCard}
+                    style={[styles.featuredCard, badge.toxic && styles.featuredCardToxic]}
                     onPress={() =>
                       router.push({
                         pathname: '/detail/[slug]',
@@ -496,7 +461,7 @@ export default function HomeScreen() {
                     <Text style={styles.featuredName} numberOfLines={1}>
                       {item.name}
                     </Text>
-                    <Text style={styles.featuredLatin} numberOfLines={1}>
+                    <Text style={[styles.featuredLatin, badge.toxic && { color: '#fecaca' }]} numberOfLines={1}>
                       {item.scientific_name}
                     </Text>
                   </TouchableOpacity>
@@ -587,7 +552,7 @@ export default function HomeScreen() {
                 <TouchableOpacity
                   key={item.slug || String(item.id ?? idx)}
                   activeOpacity={0.86}
-                  style={styles.plantGlassCard}
+                  style={[styles.plantGlassCard, badge.toxic && styles.plantGlassCardToxic]}
                   onPress={() =>
                     router.push({
                       pathname: '/detail/[slug]',
@@ -641,7 +606,7 @@ export default function HomeScreen() {
                       )}
                     </View>
 
-                    <Text style={styles.plantScientific} numberOfLines={1}>
+                    <Text style={[styles.plantScientific, badge.toxic && { color: '#fecaca' }]} numberOfLines={1}>
                       {item.scientific_name}
                     </Text>
 
@@ -659,6 +624,96 @@ export default function HomeScreen() {
       </ScrollView>
     
       <HerbBotModal visible={botVisible} onClose={() => setBotVisible(false)} />
+
+      <Modal
+        visible={aboutVisible}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => setAboutVisible(false)}
+      >
+        <View style={styles.aboutOverlay}>
+          <View style={styles.aboutCard}>
+            <View style={styles.aboutHeaderRow}>
+              <Image source={HERBAL_LOGO} resizeMode="contain" style={styles.aboutLogo} />
+              <View style={{ flex: 1 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Text style={styles.aboutTitle}>HerbalScan Botani</Text>
+                  <View style={styles.versionBadge}>
+                    <Text style={styles.versionBadgeText}>v1.5</Text>
+                  </View>
+                </View>
+                <Text style={styles.aboutTagline}>
+                  Asisten Identifikasi & Edukasi Tanaman Herbal
+                </Text>
+              </View>
+            </View>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              style={{ maxHeight: 370 }}
+              contentContainerStyle={{ gap: 10 }}
+            >
+              <Text style={styles.aboutDesc}>
+                HerbalScan membantu Anda mengenali spesies tanaman obat maupun tanaman hias beracun secara cepat melalui kamera, lengkap dengan informasi bagian yang digunakan dan referensi ilmiahnya.
+              </Text>
+
+              {[
+                {
+                  icon: 'scan-outline',
+                  title: 'Pindai 1–3 Sudut (1 Tanaman)',
+                  desc: 'Gunakan 2–3 sudut foto (daun, batang, bunga) dari 1 tanaman yang sama agar spesies mirip tidak tertukar.',
+                },
+                {
+                  icon: 'layers-outline',
+                  title: 'Deteksi Multi-Spesimen 2D',
+                  desc: 'Cukup 1 foto untuk mendeteksi hingga 5 tanaman berbeda sekaligus dalam satu bingkai lengkap dengan kotak penanda.',
+                },
+                {
+                  icon: 'warning-outline',
+                  title: 'Peringatan Tanaman Beracun',
+                  desc: 'Menandai otomatis tanaman beracun dengan kartu merah dan peringatan keamanan konsumsi.',
+                },
+                {
+                  icon: 'library-outline',
+                  title: 'Katalog Botani & Referensi',
+                  desc: 'Dilengkapi nama ilmiah, khasiat tradisional, bagian tanaman, dan rujukan publikasi.',
+                },
+                {
+                  icon: 'chatbubbles-outline',
+                  title: 'Konsultasi HerbBOT AI',
+                  desc: 'Asisten tanya jawab interaktif untuk perbandingan tanaman dan panduan pengolahan aman.',
+                },
+              ].map((feat) => (
+                <View key={feat.title} style={styles.aboutFeatRow}>
+                  <View style={styles.aboutFeatIcon}>
+                    <Ionicons name={feat.icon as any} size={17} color="#86efac" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.aboutFeatTitle}>{feat.title}</Text>
+                    <Text style={styles.aboutFeatDesc}>{feat.desc}</Text>
+                  </View>
+                </View>
+              ))}
+
+              <View style={styles.aboutDisclaimerBox}>
+                <Ionicons name="shield-checkmark-outline" size={18} color="#fde047" />
+                <Text style={styles.aboutDisclaimerText}>
+                  Informasi di aplikasi ini bersifat edukasi botani dan referensi awal, bukan pengganti saran atau diagnosis tenaga medis.
+                </Text>
+              </View>
+            </ScrollView>
+
+            <TouchableOpacity
+              activeOpacity={0.88}
+              style={styles.aboutCloseBtn}
+              onPress={() => setAboutVisible(false)}
+            >
+              <Text style={styles.aboutCloseBtnText}>Tutup</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -667,13 +722,6 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: C.bgSoft },
 
   logoImg: { width: 50, height: 50 },
-
-  avatarImg: {
-    width: 100,
-    height: 100,
-    ...glass,
-    borderRadius: '100%',
-  },
 
   scrollContent: {
     paddingTop: SCREEN_TOP_PAD,
@@ -686,7 +734,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     marginBottom: 22,
   },
-  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  brandRow: { flexDirection: 'row', alignItems: 'center',},
   logoCircle: {
     width: 40,
     height: 40,
@@ -696,7 +744,6 @@ const styles = StyleSheet.create({
     ...glass,
   },
   brandText: { color: C.mint, fontSize: 14.5, fontWeight: '700' },
-  brandTitleBold: { fontWeight: '800', color: C.leaf },
   glassIconCircle: {
     width: 40,
     height: 40,
@@ -704,6 +751,131 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     ...glass,
+  },
+  aboutPillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 38,
+    paddingHorizontal: 12,
+    borderRadius: 19,
+    ...glass,
+  },
+  aboutPillText: {
+    color: '#ecfdf5',
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  aboutOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(3, 14, 8, 0.82)',
+    justifyContent: 'center',
+    paddingHorizontal: 20,
+  },
+  aboutCard: {
+    backgroundColor: '#0b2618',
+    borderRadius: 28,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: 'rgba(134, 239, 172, 0.32)',
+  },
+  aboutHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 12,
+  },
+  aboutLogo: {
+    width: 44,
+    height: 44,
+  },
+  aboutTitle: {
+    color: '#ffffff',
+    fontSize: 17,
+    fontWeight: '800',
+  },
+  versionBadge: {
+    backgroundColor: 'rgba(74, 222, 128, 0.2)',
+    borderWidth: 1,
+    borderColor: 'rgba(74, 222, 128, 0.45)',
+    paddingHorizontal: 7,
+    paddingVertical: 1.5,
+    borderRadius: 7,
+  },
+  versionBadgeText: {
+    color: '#86efac',
+    fontSize: 10.5,
+    fontWeight: '800',
+  },
+  aboutTagline: {
+    color: 'rgba(236, 253, 245, 0.72)',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  aboutDesc: {
+    color: 'rgba(236, 253, 245, 0.86)',
+    fontSize: 12.5,
+    lineHeight: 18,
+  },
+  aboutFeatRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    backgroundColor: 'rgba(255, 255, 255, 0.06)',
+    borderRadius: 16,
+    padding: 11,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.1)',
+  },
+  aboutFeatIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 11,
+    backgroundColor: 'rgba(74, 222, 128, 0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 1,
+  },
+  aboutFeatTitle: {
+    color: '#ecfdf5',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  aboutFeatDesc: {
+    color: 'rgba(236, 253, 245, 0.76)',
+    fontSize: 11.8,
+    lineHeight: 16.5,
+    marginTop: 2,
+  },
+  aboutDisclaimerBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(250, 204, 21, 0.12)',
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderWidth: 1,
+    borderColor: 'rgba(250, 204, 21, 0.28)',
+  },
+  aboutDisclaimerText: {
+    flex: 1,
+    color: '#fef9c3',
+    fontSize: 11.5,
+    lineHeight: 16,
+  },
+  aboutCloseBtn: {
+    marginTop: 14,
+    backgroundColor: '#4ade80',
+    borderRadius: 999,
+    paddingVertical: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  aboutCloseBtnText: {
+    color: '#052212',
+    fontSize: 14,
+    fontWeight: '800',
   },
 
   heroTitleBlock: { marginBottom: 22 },
@@ -842,6 +1014,11 @@ const styles = StyleSheet.create({
     position: 'relative',
     ...glass,
   },
+  featuredCardToxic: {
+    backgroundColor: 'rgba(185, 28, 28, 0.36)',
+    borderColor: 'rgba(248, 113, 113, 0.72)',
+    borderWidth: 1.2,
+  },
   featuredImg: {
     width: '100%',
     height: 108,
@@ -942,6 +1119,11 @@ const styles = StyleSheet.create({
     borderRadius: 26,
     padding: 12,
     ...glass,
+  },
+  plantGlassCardToxic: {
+    backgroundColor: 'rgba(185, 28, 28, 0.34)',
+    borderColor: 'rgba(248, 113, 113, 0.70)',
+    borderWidth: 1.2,
   },
   plantCardContent: { flex: 1, gap: 3 },
   plantCardTopRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },

@@ -18,6 +18,7 @@ import {
   deleteScanHistory,
   getScanHistories,
 } from '../../services/api';
+import { setLatestScanSession } from '../../services/classifier';
 import { useAuth } from '../../contexts/AuthContext';
 import BotanicalBackdrop from '../../components/BotanicalBackdrop';
 import GlassView from '../../components/GlassView';
@@ -36,6 +37,7 @@ interface HistoryEntry {
   detected_slug: string;
   confidence_score: number;
   image_url: string | null;
+  scan_image_urls: string[];
   fallback_url?: string | null;
   created_at: string;
   plant_name: string;
@@ -100,11 +102,18 @@ export default function HistoryScreen() {
       const normalized: HistoryEntry[] = (Array.isArray(list) ? list : []).map(
         (raw: any, index: number) => {
           const plantName = raw?.plant_name || raw?.detected_slug || 'Spesimen Herbal';
+          const cloudAngles: string[] = Array.isArray(raw?.scan_image_urls)
+            ? raw.scan_image_urls.filter((u: any) => typeof u === 'string' && u.length > 0)
+            : raw?.scan_image_url
+            ? [raw.scan_image_url]
+            : [];
+          const primaryThumb = cloudAngles[0] || localMap[raw?.detected_slug] || raw?.image_url || null;
           return {
             id: Number(raw?.id ?? index + 1),
             detected_slug: raw?.detected_slug || '',
             confidence_score: Number(raw?.confidence_score ?? 0),
-            image_url: localMap[raw?.detected_slug] || raw?.scan_image_url || raw?.image_url || null,
+            image_url: primaryThumb,
+            scan_image_urls: cloudAngles,
             fallback_url: raw?.catalog_image_url || raw?.image_url || null,
             created_at: raw?.created_at || '',
             plant_name: plantName,
@@ -259,11 +268,26 @@ export default function HistoryScreen() {
                 style={styles.historyGlassCard}
                 onPress={() => {
                   if (!item.detected_slug) return;
+                  const resolvedAngles =
+                    item.scan_image_urls && item.scan_image_urls.length > 0
+                      ? item.scan_image_urls
+                      : item.image_url
+                      ? [item.image_url]
+                      : [];
+                  if (resolvedAngles.length > 0) {
+                    setLatestScanSession({
+                      slug: item.detected_slug,
+                      primaryPhoto: resolvedAngles[0],
+                      anglePhotos: resolvedAngles,
+                      timestamp: Date.now(),
+                    });
+                  }
                   router.push({
                     pathname: '/detail/[slug]',
                     params: {
                       slug: item.detected_slug,
-                      scannedImage: item.image_url || undefined,
+                      scannedImage: resolvedAngles[0] || item.image_url || undefined,
+                      scannedImages: resolvedAngles.length > 1 ? JSON.stringify(resolvedAngles) : undefined,
                       confidence: String(item.confidence_score),
                     },
                   } as any);
