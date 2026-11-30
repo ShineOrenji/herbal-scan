@@ -86,6 +86,8 @@ class PopulateHerbalsCommand extends Command
             $slug = Str::limit(Str::slug($item['name'], '_'), 180, '');
             $nameKey = $this->normalizeNameKey($item['name']);
 
+            $safeList = ['amaranthus tricolor','amaranthus dubius','moringa oleifera','tamarindus indica','curcuma mangga','zingiber officinale','boesenbergia rotunda','alpinia purpurata','piper betle','peperomia pellucida','alternanthera sissoo','tagetes erecta','cosmos caudatus'];
+            if ($toxicBatch && in_array(strtolower($canonicalBinomial), $safeList, true)) { continue; }
             if (isset($seenTaxa[$taxonKey]) || isset($seenSlugs[$slug]) || isset($seenNames[$nameKey])) {
                 $seenTaxa[$taxonKey] = true;
                 $seenSlugs[$slug] = true;
@@ -346,7 +348,7 @@ class PopulateHerbalsCommand extends Command
     {
         $models = $this->resolveActiveFlashModels($keys[0]);
         $totalKeys = count($keys);
-        $attempts = max(2, $totalKeys);
+        $attempts = max(4, $totalKeys * 2);
         $lastErr = '';
 
         for ($i = 0; $i < $attempts; $i++) {
@@ -379,7 +381,7 @@ class PopulateHerbalsCommand extends Command
 
                     if ($response->status() === 429 || $response->serverError()) {
                         $lastErr = "HTTP {$response->status()} ({$model})";
-                        sleep(2);
+                        sleep(15);
                         continue;
                     }
 
@@ -554,6 +556,8 @@ PROMPT;
             $slug = Str::limit(Str::slug($name, '_'), 180, '');
             $nameKey = $this->normalizeNameKey($name);
 
+            $safeList = ['amaranthus tricolor','amaranthus dubius','moringa oleifera','tamarindus indica','curcuma mangga','zingiber officinale','boesenbergia rotunda','alpinia purpurata','piper betle','peperomia pellucida','alternanthera sissoo','tagetes erecta','cosmos caudatus'];
+            if ($toxicBatch && in_array(strtolower($canonicalBinomial), $safeList, true)) { continue; }
             if (isset($seenTaxa[$taxonKey]) || isset($seenSlugs[$slug]) || isset($seenNames[$nameKey])) {
                 continue;
             }
