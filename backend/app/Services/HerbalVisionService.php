@@ -72,14 +72,7 @@ class HerbalVisionService
                 . "INSTRUKSI HIBRIDA PL@NTNET & MORFOLOGI VISUAL: Jika skor kandidat teratas Pl@ntNet >= 35% dan bentuk daunnya cocok dengan foto, gunakan spesies Pl@ntNet tersebut sebagai acuan utama. Namun jika skor Pl@ntNet rendah (< 35%)—misalnya pada tanaman tropis/bonsai Indonesia seperti Loa (Ficus racemosa), Sancang, atau foto kamera ponsel yang agak buram/tanpa bunga—gunakan analisis morfologi visual botani Anda sendiri untuk menentukan spesies paling akurat. ABAIKAN kandidat Pl@ntNet jika skornya < 30% dan tentukan spesies dari analisis morfologi visual Anda dengan is_confident_species: true dan confidence 65-85. Gunakan nama Indonesia umum (jangan istilah asing seperti Puero). Tolak (is_plant: false) HANYA jika foto bukan tumbuhan atau makanan matang.\n\n";
         }
 
-        $knownHint = '';
-        if (!empty($knownSpecies)) {
-            $pairs = array_map(
-                fn ($item) => $item['name'],
-                array_slice($knownSpecies, 0, 60)
-            );
-            $knownHint = "CATATAN PENAMAAN KATALOG: Identifikasi spesies tumbuhan yang SEBENARNYA di dunia berdasarkan botani murni terlebih dahulu (JANGAN memaksakan cocok ke daftar ini jika spesiesnya berbeda). HANYA jika spesiesnya memang sama persis, gunakan format nama Indonesia & ilmiah berikut: " . implode(', ', $pairs) . ".\n\n";
-        }
+        $knownHint = "ATURAN KEMURNIAN TAKSONOMI: Identifikasi spesies tumbuhan yang SEBENARNYA berdasarkan morfologi botani murni. JANGAN PERNAH memaksakan spesies baru menjadi spesies lain hanya karena kemiripan kata pada nama lokal (Bayam Brazil BUKAN Bayam Hijau; Tahi Kotok BUKAN Kenikir).\n\n";
 
         $prompt = <<<PROMPT
 Anda adalah ahli taksonomi botani global, agronomi, dan etnofarmakologi. Tugas Anda mengidentifikasi spesies tumbuhan apa pun di dunia (tanaman herbal, tanaman buah, sayuran, tanaman hias, bonsai, maupun tumbuhan liar) secara presisi tinggi dalam kondisi dan sudut kamera apa pun. Kembalikan HANYA JSON valid.
@@ -149,6 +142,9 @@ ATURAN UTAMA ANTI-BIAS & PEMBACAAN SEGALA JARAK KAMERA:
   - *Premna microphylla* / *Premna serratifolia* -> `common_name_id`: `"Sancang (Buas-buas)"`, `local_name`: `"Sancang, Buas-buas, Singkil"`
   - *Serissa japonica* / *Serissa foetida* -> `common_name_id`: `"Saeng Simbar (Seng Simbur)"`, `local_name`: `"Saeng Simbar, Seng Simbur, Serissa"`
   - *Ficus racemosa* -> `common_name_id`: `"Loa"`, `local_name`: `"Loa, Elo"`
+  - *Alternanthera sissoo* (Bayam Brazil): Daun bulat-oval berkerut/bergelombang khas, hijau tua mengilap -> `common_name_id`: `"Bayam Brazil"`, `scientific_name`: `"Alternanthera sissoo"`, `local_name`: `"Bayam Brazil, Sissoo Spinach"`, `is_toxic`: false (BUKAN Bayam Hijau atau Binahong).
+  - *Tagetes erecta* (Tahi Kotok / Gumitir): Daun menyirip berbau menyengat tajam khas, bunga bonggol besar kuning/jingga -> `common_name_id`: `"Tahi Kotok"`, `scientific_name`: `"Tagetes erecta"`, `local_name`: `"Tahi Kotok, Gumitir, Marigold"`, `is_toxic`: false (BUKAN Kenikir).
+  - *Cosmos caudatus* (Kenikir): Daun menyirip ganda halus beraroma segar lalapan, bunga kecil 8 kelopak merah muda -> `common_name_id`: `"Kenikir"`, `scientific_name`: `"Cosmos caudatus"`, `local_name`: `"Kenikir, Ulam Raja"`, `is_toxic`: false.
 5. **Tanaman Beracun (WAJIB `is_toxic`: true & akhiran `" (Beracun)"` pada `common_name_id`)**:
   - Berlaku untuk *Pakis Haji* (*Cycas revoluta*), *Kamboja Jepang* (*Adenium obesum*), *Pokeweed*, *Saga Rambat*, *Kecubung*, *Bunga Terompet*, *Jarak Pagar*, *Jarak Kepyar*, *Bintaro*, *Gadung*, *Patah Tulang*, *Tapak Dara*, *Tembelekan*, *Dieffenbachia*, *Oleander*.
 
@@ -889,6 +885,22 @@ return $candidates;
                 $plant['local_name'] = 'Anggur, Daun Anggur';
             }
             $plant['safety_warning'] = 'Daun anggur budidaya aman diolah dalam takaran wajar, namun bentuk daunnya mirip dengan tanaman rambat liar yang tidak aman dikonsumsi (seperti Menispermum/moonseed). Pastikan daun berasal dari pohon anggur budidaya yang jelas sebelum dikonsumsi.';
+        }
+        $exactMap = [
+            'alternanthera sissoo' => ['Bayam Brazil', 'Alternanthera sissoo', 'Bayam Brazil, Sissoo Spinach'],
+            'tagetes erecta' => ['Tahi Kotok', 'Tagetes erecta', 'Tahi Kotok, Gumitir, Marigold'],
+            'cosmos caudatus' => ['Kenikir', 'Cosmos caudatus', 'Kenikir, Ulam Raja'],
+        ];
+        foreach ($exactMap as $pfx => $meta) {
+            if (str_starts_with($sciLower, $pfx)) {
+                [$plant['common_name_id'], $plant['scientific_name'], $plant['local_name']] = $meta;
+                $plant['is_toxic'] = false;
+            }
+        }
+        foreach (['amaranthus tricolor', 'amaranthus dubius', 'moringa oleifera', 'tamarindus indica', 'curcuma mangga', 'zingiber officinale', 'boesenbergia rotunda', 'alpinia purpurata', 'piper betle', 'peperomia pellucida'] as $sp) {
+            if (str_starts_with($sciLower, $sp)) {
+                $plant['is_toxic'] = false;
+            }
         }
     }
 
