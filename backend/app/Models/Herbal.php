@@ -18,24 +18,45 @@ class Herbal extends Model
 
     public function getIsToxicAttribute(): bool
     {
-        $s = strtolower((string) ($this->attributes['scientific_name'] ?? ''));
-        $n = strtolower((string) ($this->attributes['name'] ?? ''));
+        $s = strtolower(trim((string) ($this->attributes['scientific_name'] ?? '')));
+        $n = strtolower(trim((string) ($this->attributes['name'] ?? '')));
+
         if ((str_starts_with($s, 'vitis ') || str_contains($n, 'anggur') || str_contains($n, 'grape')) && !str_contains($s, 'menispermum') && !str_contains($s, 'parthenocissus')) {
             return false;
         }
+
+        $safeSpeciesPrefixes = [
+            'amaranthus tricolor', 'amaranthus dubius', 'amaranthus spinosus',
+            'alternanthera sissoo', 'moringa oleifera', 'tamarindus indica',
+            'curcuma mangga', 'zingiber officinale', 'boesenbergia rotunda',
+            'alpinia purpurata', 'piper betle', 'peperomia pellucida',
+            'tagetes erecta', 'cosmos caudatus', 'anredera cordifolia',
+        ];
+        foreach ($safeSpeciesPrefixes as $safePrefix) {
+            if (str_starts_with($s, $safePrefix)) {
+                return false;
+            }
+        }
+
         if (!empty($this->attributes['is_toxic'])) {
             return true;
         }
 
-        $haystack = strtolower(trim(
+        $identityText = strtolower(trim(
             ($this->attributes['name'] ?? '') . ' ' .
             ($this->attributes['scientific_name'] ?? '') . ' ' .
-            ($this->attributes['local_name'] ?? '') . ' ' .
-            ($this->attributes['safety_warning'] ?? '')
+            ($this->attributes['local_name'] ?? '')
         ));
 
+        $warningText = strtolower(trim((string) ($this->attributes['safety_warning'] ?? '')));
+        $warningText = str_replace(['tidak beracun', 'bukan tanaman beracun', 'tidak bersifat toksik'], '', $warningText);
+
+        if (str_contains($warningText, 'peringatan tanaman beracun') || str_contains($warningText, 'tanaman beracun')) {
+            return true;
+        }
+
         $toxicPatterns = [
-            'beracun', 'toksik', 'peringatan tanaman beracun',
+            'beracun', 'toksik',
             'phytolacca', 'pokeweed',
             'abrus precatorius', 'saga rambat', 'saga telik',
             'datura', 'kecubung',
@@ -59,7 +80,7 @@ class Herbal extends Model
         ];
 
         foreach ($toxicPatterns as $pattern) {
-            if (str_contains($haystack, $pattern)) {
+            if (str_contains($identityText, $pattern)) {
                 return true;
             }
         }
