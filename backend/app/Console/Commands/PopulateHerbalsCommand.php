@@ -87,7 +87,7 @@ class PopulateHerbalsCommand extends Command
             $nameKey = $this->normalizeNameKey($item['name']);
 
             $safeList = ['amaranthus tricolor','amaranthus dubius','moringa oleifera','tamarindus indica','curcuma mangga','zingiber officinale','boesenbergia rotunda','alpinia purpurata','piper betle','peperomia pellucida','alternanthera sissoo','tagetes erecta','cosmos caudatus'];
-            if ($toxicBatch && in_array(strtolower($canonicalBinomial), $safeList, true)) { continue; }
+            if (!empty($item['is_toxic']) && in_array(strtolower($this->extractBinomial($item['scientific_name'])), $safeList, true)) { continue; }
             if (isset($seenTaxa[$taxonKey]) || isset($seenSlugs[$slug]) || isset($seenNames[$nameKey])) {
                 $seenTaxa[$taxonKey] = true;
                 $seenSlugs[$slug] = true;
@@ -557,7 +557,7 @@ PROMPT;
             $nameKey = $this->normalizeNameKey($name);
 
             $safeList = ['amaranthus tricolor','amaranthus dubius','moringa oleifera','tamarindus indica','curcuma mangga','zingiber officinale','boesenbergia rotunda','alpinia purpurata','piper betle','peperomia pellucida','alternanthera sissoo','tagetes erecta','cosmos caudatus'];
-            if ($toxicBatch && in_array(strtolower($canonicalBinomial), $safeList, true)) { continue; }
+            if (!empty($item['is_toxic']) && in_array(strtolower($this->extractBinomial($item['scientific_name'])), $safeList, true)) { continue; }
             if (isset($seenTaxa[$taxonKey]) || isset($seenSlugs[$slug]) || isset($seenNames[$nameKey])) {
                 continue;
             }
