@@ -27,7 +27,7 @@ export function useHerbBotChat({ visible, plant }: Options) {
   const isPlantMode = Boolean(plant?.slug);
   const isToxic = Boolean(
     (plant as any)?.is_toxic ||
-      /beracun|toksik/i.test(`${plant?.name ?? ''} ${plant?.safety_warning ?? ''}`)
+      /\bberacun\b/i.test(plant?.name ?? '')
   );
 
   const [sessionId, setSessionIdState] = useState<number | undefined>(undefined);
