@@ -104,7 +104,12 @@ class PopulateHerbalsCommand extends Command
             $this->line(sprintf('[%d/%d] (%s) %s — %s', $currentTotal + 1, $target, $labelType, $item['name'], $item['scientific_name']));
 
             $baseBinomial = $this->extractBinomial($item['scientific_name']);
-            $photoUrl = $this->resolveINaturalistPhotoUrl($imageService, $item['scientific_name'], $baseBinomial, $item['name']);
+            $refPhotos = $imageService->fetchReferencePhotos($item['scientific_name'], $item['name'], 3);
+            $photoUrl = $refPhotos[0] ?? $this->resolveINaturalistPhotoUrl($imageService, $item['scientific_name'], $baseBinomial, $item['name']);
+            if ($photoUrl !== null && !in_array($photoUrl, $refPhotos, true)) {
+                array_unshift($refPhotos, $photoUrl);
+                $refPhotos = array_slice(array_values(array_unique($refPhotos)), 0, 3);
+            }
 
             if ($photoUrl === null && !$allowNoPhoto) {
                 $this->warn("  -> Dilewati (foto belum tersedia di iNaturalist untuk {$item['name']}).");
@@ -162,7 +167,8 @@ class PopulateHerbalsCommand extends Command
                 continue;
             }
 
-            Model::unguarded(function () use ($slug, $finalName, $item, $profile, $formattedWarning, $firstRefSummary, $photoUrl, $isCurated, $references) {
+            $hasRefCols = \Illuminate\Support\Facades\Schema::hasColumn('herbals', 'reference_images');
+            Model::unguarded(function () use ($slug, $finalName, $item, $profile, $formattedWarning, $firstRefSummary, $photoUrl, $refPhotos, $hasRefCols, $isCurated, $references) {
                 $herbal = Herbal::create([
                     'slug' => $slug,
                     'name' => Str::limit($finalName, 245, ''),
@@ -179,6 +185,7 @@ class PopulateHerbalsCommand extends Command
                     'clinical_evidence' => trim((string) ($profile['clinical_evidence'] ?? '')) ?: null,
                     'safety_warning' => $formattedWarning,
                     'image_url' => $photoUrl,
+                    ...($hasRefCols ? ['reference_images' => $refPhotos] : []),
                     'is_curated' => $isCurated,
                 ]);
 

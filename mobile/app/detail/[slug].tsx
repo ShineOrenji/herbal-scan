@@ -12,6 +12,7 @@ import {
   StyleSheet,
   Text,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -358,7 +359,9 @@ function DetailBody({
   const scrollY = useRef(new Animated.Value(0)).current;
 
   const isToxic = Boolean((herbal as any).is_toxic) || (herbal.name || '').toLowerCase().includes('beracun');
-  const { userPhotoUri, catalogPhotoUri, heroCandidates } = React.useMemo(() => {
+  const { width: screenWidth } = useWindowDimensions();
+
+  const { userPhotoUri, catalogPhotoUri, catalogGallery, heroGallery } = React.useMemo(() => {
     const origin = (ApiSvc.BASE_URL || '').replace(/\/api\/v1\/?$/, '');
     const normalize = (u?: string | null) => {
       if (!u || typeof u !== 'string') return null;
@@ -375,19 +378,44 @@ function DetailBody({
       }
       return t;
     };
+
     const normScanned = normalize(scannedImage);
-    const uPhoto = normScanned || localScanUri;
+    const normLocal = normalize(localScanUri);
+    const normAngles = (Array.isArray(anglePhotos) ? anglePhotos : [])
+      .map((u) => normalize(u))
+      .filter(Boolean) as string[];
+    const userList = Array.from(
+      new Set([normScanned, normLocal, ...normAngles].filter(Boolean) as string[])
+    );
+
     const cPhoto = normalize(herbal.image_url);
-    const list = Array.from(new Set([normScanned, localScanUri, cPhoto].filter(Boolean) as string[]));
-    return { userPhotoUri: uPhoto, catalogPhotoUri: cPhoto, heroCandidates: list };
-  }, [scannedImage, localScanUri, herbal.image_url]);
+    const extraRefs = (Array.isArray(herbal.reference_images) ? herbal.reference_images : [])
+      .map((u) => normalize(u))
+      .filter(Boolean) as string[];
+    const refList = Array.from(
+      new Set([cPhoto, ...extraRefs].filter(Boolean) as string[])
+    ).slice(0, 3);
 
-  const [heroIdx, setHeroIdx] = useState(0);
+    const gallery = userList.length > 0 ? userList : refList;
+    return {
+      userPhotoUri: userList[0] || undefined,
+      catalogPhotoUri: refList[0] || cPhoto,
+      catalogGallery: refList,
+      heroGallery: gallery,
+    };
+  }, [scannedImage, localScanUri, anglePhotos, herbal.image_url, herbal.reference_images]);
+
+  const [heroSlideIdx, setHeroSlideIdx] = useState(0);
+  const [failedHeroUris, setFailedHeroUris] = useState<Record<string, boolean>>({});
   useEffect(() => {
-    setHeroIdx(0);
-  }, [heroCandidates]);
+    setHeroSlideIdx(0);
+    setFailedHeroUris({});
+  }, [herbal.slug]);
 
-  const heroImage = heroCandidates[heroIdx] || null;
+  const visibleHeroSlides = React.useMemo(
+    () => heroGallery.filter((u) => !failedHeroUris[u]),
+    [heroGallery, failedHeroUris]
+  );
   const references = Array.isArray(herbal.references) ? herbal.references : [];
 
   const rawPart = (herbal.plant_parts_used || 'Daun').trim();
@@ -446,7 +474,7 @@ function DetailBody({
           />
         }
       >
-        {/* 1. GAMBAR (Hero penuh & bersih) */}
+        {/* 1. GAMBAR (Hero penuh, bisa digeser kiri-kanan hingga 3 foto referensi) */}
         <View style={styles.heroWrapper}>
           <Animated.View
             style={[
@@ -454,14 +482,66 @@ function DetailBody({
               { transform: [{ translateY: heroShift }, { scale: heroScale }] },
             ]}
           >
-            {heroImage ? (
-              <Image source={{ uri: heroImage }} style={styles.heroImage} resizeMode="cover" onError={() => setHeroIdx((idx) => idx + 1)} />
+            {visibleHeroSlides.length > 1 ? (
+              <ScrollView
+                horizontal
+                pagingEnabled
+                showsHorizontalScrollIndicator={false}
+                overScrollMode="never"
+                bounces={false}
+                decelerationRate="fast"
+                scrollEventThrottle={16}
+                onMomentumScrollEnd={(e) => {
+                  const w = Math.max(1, e.nativeEvent.layoutMeasurement.width || screenWidth);
+                  const idx = Math.round(e.nativeEvent.contentOffset.x / w);
+                  setHeroSlideIdx(Math.max(0, Math.min(visibleHeroSlides.length - 1, idx)));
+                }}
+                style={StyleSheet.absoluteFill}
+              >
+                {visibleHeroSlides.map((uri, idx) => (
+                  <View key={`hero-slide-${idx}-${uri}`} style={{ width: screenWidth, height: HERO_H }}>
+                    <Image
+                      source={{ uri }}
+                      style={styles.heroImage}
+                      resizeMode="cover"
+                      onError={() =>
+                        setFailedHeroUris((prev) => ({ ...prev, [uri]: true }))
+                      }
+                    />
+                  </View>
+                ))}
+              </ScrollView>
+            ) : visibleHeroSlides.length === 1 ? (
+              <Image
+                source={{ uri: visibleHeroSlides[0] }}
+                style={styles.heroImage}
+                resizeMode="cover"
+                onError={() =>
+                  setFailedHeroUris((prev) => ({ ...prev, [visibleHeroSlides[0]]: true }))
+                }
+              />
             ) : (
               <View style={styles.heroPlaceholder}>
                 <Ionicons name="leaf" size={84} color="#4ade80" />
               </View>
             )}
           </Animated.View>
+
+          {visibleHeroSlides.length > 1 && (
+            <View pointerEvents="none" style={styles.heroDotsContainer}>
+              <View style={styles.heroDotsRow}>
+                {visibleHeroSlides.map((_, dIdx) => (
+                  <View
+                    key={`hero-dot-${dIdx}`}
+                    style={[
+                      styles.heroDot,
+                      dIdx === heroSlideIdx && styles.heroDotActive,
+                    ]}
+                  />
+                ))}
+              </View>
+            </View>
+          )}
         </View>
 
         {/* 2. PANEL SHEET MELENGKUNG MENYATU DENGAN GAMBAR */}
@@ -1036,6 +1116,34 @@ const styles = StyleSheet.create({
     width: '100%',
     backgroundColor: 'transparent',
     overflow: 'hidden',
+  },
+  heroDotsContainer: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 54,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroDotsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  heroDot: {
+    width: 6.5,
+    height: 6.5,
+    borderRadius: 4,
+    backgroundColor: 'rgba(255, 255, 255, 0.45)',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.45,
+    shadowRadius: 3,
+    elevation: 3,
+  },
+  heroDotActive: {
+    width: 16,
+    backgroundColor: '#4ade80',
   },
   heroImage: { width: '100%', height: '100%' },
   heroPlaceholder: {

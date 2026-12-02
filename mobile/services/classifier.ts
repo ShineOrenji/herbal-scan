@@ -44,7 +44,7 @@ function resolveBaseUrl(): string {
   if (typeof ApiModule.BASE_URL === 'string' && ApiModule.BASE_URL.startsWith('http')) {
     return ApiModule.BASE_URL.replace(/\/+$/, '');
   }
-  return 'http://10.58.220.63:8000/api/v1';
+  return 'http://10.180.63.63:8000/api/v1';
 }
 
 function buildTargetUrls(baseUrl: string): string[] {

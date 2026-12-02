@@ -143,13 +143,30 @@ class HerbalController extends Controller
             \Illuminate\Support\Facades\Cache::put($enrichCacheKey, true, 86400);
         }
 
+        $hasRefCols = Schema::hasColumn('herbals', 'reference_images');
+        $existingRefList = $hasRefCols ? (array) ($herbal->reference_images ?? []) : [];
         $needsPhoto = empty($herbal->image_url) || str_contains(strtolower((string) $herbal->image_url), 'wikimedia.org');
-        if ($canEnrichRemote && $needsPhoto && !empty($herbal->scientific_name)) {
+        $needsMultiRef = $hasRefCols && count($existingRefList) < 2;
+
+        if ($canEnrichRemote && ($needsPhoto || $needsMultiRef) && !empty($herbal->scientific_name)) {
             try {
-                $refPhoto = $this->botanicalImageService->fetchReferencePhoto($herbal->scientific_name, $herbal->name);
-                if ($refPhoto) {
-                    Model::unguarded(fn () => $herbal->update(['image_url' => $refPhoto]));
-                    $herbal->image_url = $refPhoto;
+                $refPhotos = $this->botanicalImageService->fetchReferencePhotos($herbal->scientific_name, $herbal->name, 3);
+                if (!empty($refPhotos)) {
+                    $updates = [];
+                    if ($needsPhoto) {
+                        $updates['image_url'] = $refPhotos[0];
+                        $herbal->image_url = $refPhotos[0];
+                    } elseif (!empty($herbal->image_url) && !in_array($herbal->image_url, $refPhotos, true)) {
+                        array_unshift($refPhotos, $herbal->image_url);
+                        $refPhotos = array_slice(array_values(array_unique($refPhotos)), 0, 3);
+                    }
+                    if ($hasRefCols) {
+                        $updates['reference_images'] = $refPhotos;
+                        $herbal->reference_images = $refPhotos;
+                    }
+                    if (!empty($updates)) {
+                        Model::unguarded(fn () => $herbal->update($updates));
+                    }
                 }
             } catch (\Throwable $e) {
                 Log::info('Ambil foto detail dilewati: ' . $e->getMessage());

@@ -76,6 +76,67 @@ class BotanicalImageService
      * @param array<int, array{scientific_name: string, name: string}> $itemsMap
      * @return array<int, string>
      */
+
+    /**
+     * Ambil maksimal 3 foto referensi (foto takson utama + foto observasi research-grade iNaturalist).
+     *
+     * @return array<int, string>
+     */
+    public function fetchReferencePhotos(string $scientificName, string $commonNameId = '', int $limit = 3): array
+    {
+        $limit = max(1, min(3, $limit));
+        $photos = [];
+
+        $primary = $this->fetchReferencePhoto($scientificName, $commonNameId);
+        if ($primary !== null && str_starts_with($primary, 'https://')) {
+            $photos[] = $primary;
+        }
+
+        $binomial = $this->extractBinomialOnly($scientificName);
+        if ($binomial === '' || !str_contains($binomial, ' ') || count($photos) >= $limit) {
+            return array_slice($photos, 0, $limit);
+        }
+
+        try {
+            $response = Http::timeout(5)
+                ->withHeaders([
+                    'Accept' => 'application/json',
+                    'User-Agent' => 'HerbalScan-BotanicalApp/1.0',
+                ])
+                ->get('https://api.inaturalist.org/v1/observations', [
+                    'taxon_name' => $binomial,
+                    'quality_grade' => 'research',
+                    'photos' => 'true',
+                    'per_page' => 10,
+                    'order_by' => 'votes',
+                ]);
+
+            if ($response->successful()) {
+                foreach ($response->json('results', []) as $obs) {
+                    $obsTaxon = strtolower($this->extractBinomialOnly((string) ($obs['taxon']['name'] ?? '')));
+                    if ($obsTaxon !== '' && $obsTaxon !== strtolower($binomial)) {
+                        continue;
+                    }
+                    $rawUrl = (string) ($obs['photos'][0]['url'] ?? '');
+                    if ($rawUrl === '') {
+                        continue;
+                    }
+                    $mediumUrl = preg_replace('/\/(square|thumb|small|large|original)\.(jpe?g|png|webp)(\?.*)?$/i', '/medium.$2$3', $rawUrl);
+                    if (str_starts_with($mediumUrl, 'https://') && !in_array($mediumUrl, $photos, true)) {
+                        $photos[] = $mediumUrl;
+                        if (count($photos) >= $limit) {
+                            break;
+                        }
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            Log::info('Multi-foto iNaturalist dilewati: ' . $e->getMessage());
+        }
+
+        return array_slice(array_values(array_unique($photos)), 0, $limit);
+    }
+
     public function fetchBatchReferencePhotos(array $itemsMap): array
     {
         if (empty($itemsMap)) {

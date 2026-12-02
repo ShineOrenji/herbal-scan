@@ -11,6 +11,26 @@ class Herbal extends Model
 
     protected $guarded = ['id'];
 
+    protected $casts = [
+        'reference_images' => 'array',
+    ];
+
+    public function getReferenceImagesAttribute($value): array
+    {
+        $decoded = is_array($value) ? $value : json_decode((string) $value, true);
+        if (!is_array($decoded)) {
+            return [];
+        }
+        $clean = [];
+        foreach ($decoded as $url) {
+            $u = trim((string) $url);
+            if ($u !== '' && str_starts_with($u, 'https://')) {
+                $clean[] = $u;
+            }
+        }
+        return array_slice(array_values(array_unique($clean)), 0, 3);
+    }
+
     public function references(): HasMany
     {
         return $this->hasMany(ScientificReference::class, 'herbal_id');

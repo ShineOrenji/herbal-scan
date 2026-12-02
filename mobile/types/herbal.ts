@@ -24,6 +24,7 @@ export interface HerbalDetail {
   clinical_evidence?: string;
   safety_warning: string;
   image_url?: string | null;
+  reference_images?: string[] | null;
   is_curated?: boolean;
   references: ScientificReference[];
 }
