@@ -1,14 +1,23 @@
 import React, { memo, useEffect, useRef } from 'react';
 import { Animated, StyleSheet, TouchableOpacity } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { C, TAB_BAR } from '../constants/herbalTheme';
 
 interface ScrollToTopButtonProps {
   visible: boolean;
   onPress: () => void;
+  right?: number;
+  extraBottom?: number;
 }
 
-export default memo(function ScrollToTopButton({ visible, onPress }: ScrollToTopButtonProps) {
+export default memo(function ScrollToTopButton({
+  visible,
+  onPress,
+  right = 20,
+  extraBottom = 0,
+}: ScrollToTopButtonProps) {
+  const insets = useSafeAreaInsets();
   const anim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
@@ -19,18 +28,22 @@ export default memo(function ScrollToTopButton({ visible, onPress }: ScrollToTop
     }).start();
   }, [visible, anim]);
 
+  const bottomPos = TAB_BAR.bottom + TAB_BAR.height + insets.bottom + 12 + extraBottom;
+
   return (
     <Animated.View
       pointerEvents={visible ? 'box-none' : 'none'}
       style={[
         styles.wrap,
         {
+          right,
+          bottom: bottomPos,
           opacity: anim,
           transform: [
             {
               translateY: anim.interpolate({
                 inputRange: [0, 1],
-                outputRange: [14, 0],
+                outputRange: [12, 0],
               }),
             },
           ],
@@ -53,19 +66,17 @@ export default memo(function ScrollToTopButton({ visible, onPress }: ScrollToTop
 const styles = StyleSheet.create({
   wrap: {
     position: 'absolute',
-    right: 20,
-    bottom: TAB_BAR.bottom + TAB_BAR.height + 16,
     zIndex: 90,
   },
   circleBtn: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(9, 29, 18, 0.90)',
+    backgroundColor: 'rgba(9, 29, 18, 0.92)',
     borderWidth: 1,
-    borderColor: 'rgba(134, 239, 172, 0.42)',
+    borderColor: 'rgba(134, 239, 172, 0.45)',
     borderTopColor: 'rgba(255, 255, 255, 0.45)',
     shadowColor: '#000000',
     shadowOffset: { width: 0, height: 6 },
