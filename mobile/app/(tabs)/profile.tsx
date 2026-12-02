@@ -16,6 +16,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import BotanicalBackdrop from '../../components/BotanicalBackdrop';
+import SkeletonBox from '../../components/SkeletonBox';
 import GlassView from '../../components/GlassView';
 import { useKeyboardAwareScroll } from '../../components/useKeyboardAwareScroll';
 import HerbalConfirmModal from '../../components/HerbalConfirmModal';
@@ -32,6 +33,7 @@ export default function ProfileScreen() {
   const router = useRouter();
   const {
     user,
+    isReady,
     updateProfileData,
     uploadAvatarImage,
     changeUserPassword,
@@ -217,7 +219,31 @@ export default function ProfileScreen() {
             </Text>
           </View>
 
-          {!user ? (
+          {!isReady ? (
+            <>
+              <GlassView
+                radius={30}
+                intensity={52}
+                style={styles.cardSpacing}
+                contentStyle={styles.avatarCardInner}
+              >
+                <SkeletonBox style={styles.skeletonProfileAvatar} />
+                <SkeletonBox style={styles.skeletonProfileName} />
+                <SkeletonBox style={styles.skeletonProfileEmail} />
+              </GlassView>
+
+              <GlassView
+                radius={30}
+                intensity={48}
+                style={styles.cardSpacing}
+                contentStyle={styles.sectionInner}
+              >
+                <SkeletonBox style={styles.skeletonProfileHeading} />
+                <SkeletonBox style={styles.skeletonProfileField} />
+                <SkeletonBox style={styles.skeletonProfileField} />
+              </GlassView>
+            </>
+          ) : !user ? (
             /* TAMPILAN TAMU */
             <GlassView
               radius={30}
@@ -806,4 +832,38 @@ const styles = StyleSheet.create({
     elevation: 10,
   },
   toastText: { color: C.white, fontSize: 13, fontWeight: '700' },
+  skeletonProfileAvatar: {
+    width: 92,
+    height: 92,
+    borderRadius: 46,
+    backgroundColor: 'rgba(134, 239, 172, 0.14)',
+    marginBottom: 14,
+  },
+  skeletonProfileName: {
+    width: 150,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+  },
+  skeletonProfileEmail: {
+    width: 190,
+    height: 13,
+    borderRadius: 7,
+    marginTop: 8,
+    backgroundColor: 'rgba(134, 239, 172, 0.14)',
+  },
+  skeletonProfileHeading: {
+    width: 140,
+    height: 16,
+    borderRadius: 8,
+    marginBottom: 14,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+  },
+  skeletonProfileField: {
+    width: '100%',
+    height: 48,
+    borderRadius: 18,
+    marginTop: 10,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+  },
 });

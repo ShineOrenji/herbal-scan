@@ -1,13 +1,13 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Image,
   RefreshControl,
   ScrollView,
   StatusBar,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -23,6 +23,8 @@ import { useAuth } from '../../contexts/AuthContext';
 import BotanicalBackdrop from '../../components/BotanicalBackdrop';
 import GlassView from '../../components/GlassView';
 import HerbalConfirmModal from '../../components/HerbalConfirmModal';
+import SkeletonBox from '../../components/SkeletonBox';
+import ScrollToTopButton from '../../components/ScrollToTopButton';
 import {
   C,
   R,
@@ -50,6 +52,9 @@ export default function HistoryScreen() {
   const { user, refreshUser } = useAuth();
 
   const [items, setItems] = useState<HistoryEntry[]>([]);
+  const [historyQuery, setHistoryQuery] = useState('');
+  const [showBackToTop, setShowBackToTop] = useState(false);
+  const scrollViewRef = useRef<any>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -137,6 +142,16 @@ export default function HistoryScreen() {
     }, [loadHistories])
   );
 
+  const filteredItems = useMemo(() => {
+    const q = historyQuery.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter((item) => {
+      const safetyTag = item.is_toxic ? 'beracun toksik berbahaya' : 'aman herbal';
+      const hay = `${item.plant_name} ${item.scientific_name} ${safetyTag}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [items, historyQuery]);
+
   const executeConfirmAction = async () => {
     setDeleting(true);
     try {
@@ -166,7 +181,17 @@ export default function HistoryScreen() {
       <BotanicalBackdrop tone="soft" />
 
       <ScrollView
+        ref={scrollViewRef}
         showsVerticalScrollIndicator={false}
+        overScrollMode="never"
+        bounces={false}
+        contentInsetAdjustmentBehavior="never"
+        keyboardShouldPersistTaps="handled"
+        onScroll={(e) => {
+          const shouldShow = e.nativeEvent.contentOffset.y > 380;
+          setShowBackToTop((prev) => (prev === shouldShow ? prev : shouldShow));
+        }}
+        scrollEventThrottle={120}
         contentContainerStyle={styles.scrollContent}
         refreshControl={
           <RefreshControl
@@ -175,6 +200,7 @@ export default function HistoryScreen() {
               setRefreshing(true);
               loadHistories();
             }}
+            progressViewOffset={SCREEN_TOP_PAD}
             tintColor="#4ade80"
             colors={['#16a34a']}
           />
@@ -204,6 +230,36 @@ export default function HistoryScreen() {
             </TouchableOpacity>
           )}
         </View>
+
+        {user && items.length > 0 && (
+          <View style={styles.historySearchWrap}>
+            <GlassView
+              radius={24}
+              intensity={45}
+              fill="rgba(255, 255, 255, 0.09)"
+              contentStyle={styles.historySearchRow}
+            >
+              <Ionicons name="search" size={18} color="#bbf7d0" />
+              <TextInput
+                value={historyQuery}
+                onChangeText={setHistoryQuery}
+                placeholder="Cari riwayat nama tanaman, latin, atau beracun..."
+                placeholderTextColor="rgba(236, 253, 245, 0.52)"
+                style={styles.historySearchInput}
+                returnKeyType="search"
+              />
+              {historyQuery.length > 0 ? (
+                <TouchableOpacity onPress={() => setHistoryQuery('')} hitSlop={10}>
+                  <Ionicons name="close-circle" size={18} color="#bbf7d0" />
+                </TouchableOpacity>
+              ) : (
+                <View style={styles.historyCountDot}>
+                  <Text style={styles.historyCountDotText}>{filteredItems.length}</Text>
+                </View>
+              )}
+            </GlassView>
+          </View>
+        )}
 
         {!user ? (
           <GlassView
@@ -238,10 +294,18 @@ export default function HistoryScreen() {
               </TouchableOpacity>
             </View>
           </GlassView>
-        ) : loading ? (
-          <View style={styles.centerBox}>
-            <ActivityIndicator size="large" color="#4ade80" />
-            <Text style={styles.loadingText}>Memuat arsip pemindaian...</Text>
+        ) : loading && items.length === 0 ? (
+          <View style={styles.listStack}>
+            {[0, 1, 2, 3].map((idx) => (
+              <View key={idx} style={styles.historyGlassCard}>
+                <SkeletonBox style={styles.skeletonHistoryThumb} />
+                <View style={styles.infoCol}>
+                  <SkeletonBox style={styles.skeletonHistoryTitle} />
+                  <SkeletonBox style={styles.skeletonHistoryLatin} />
+                  <SkeletonBox style={styles.skeletonHistoryBadge} />
+                </View>
+              </View>
+            ))}
           </View>
         ) : items.length === 0 ? (
           <View style={styles.emptyGlassCard}>
@@ -259,9 +323,25 @@ export default function HistoryScreen() {
               <Text style={styles.scanNowPillText}>Pindai Sekarang</Text>
             </TouchableOpacity>
           </View>
+        ) : filteredItems.length === 0 ? (
+          <View style={styles.emptyGlassCard}>
+            <View style={styles.emptyIconCircle}>
+              <Ionicons name="search-outline" size={30} color="#86efac" />
+            </View>
+            <Text style={styles.emptyTitle}>Catatan Tidak Ditemukan</Text>
+            <Text style={styles.emptySub}>
+              Tidak ada riwayat pindai yang cocok dengan "{historyQuery.trim()}".
+            </Text>
+            <TouchableOpacity
+              style={styles.scanNowPill}
+              onPress={() => setHistoryQuery('')}
+            >
+              <Text style={styles.scanNowPillText}>Reset Pencarian</Text>
+            </TouchableOpacity>
+          </View>
         ) : (
           <View style={styles.listStack}>
-            {items.map((item) => (
+            {filteredItems.map((item) => (
               <TouchableOpacity
                 key={item.id}
                 activeOpacity={0.86}
@@ -355,6 +435,11 @@ export default function HistoryScreen() {
           </View>
         )}
       </ScrollView>
+
+      <ScrollToTopButton
+        visible={showBackToTop}
+        onPress={() => scrollViewRef.current?.scrollTo({ y: 0, animated: true })}
+      />
 
       {toastMsg && (
         <View pointerEvents="none" style={styles.toastPill}>
@@ -583,4 +668,60 @@ const styles = StyleSheet.create({
     elevation: 10,
   },
   toastText: { color: C.white, fontSize: 13, fontWeight: '700' },
+  historySearchWrap: {
+    marginBottom: 16,
+  },
+  historySearchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 16,
+    height: 50,
+  },
+  historySearchInput: {
+    flex: 1,
+    color: C.white,
+    fontSize: 14,
+    paddingVertical: 0,
+  },
+  historyCountDot: {
+    minWidth: 26,
+    height: 26,
+    borderRadius: 13,
+    paddingHorizontal: 7,
+    backgroundColor: 'rgba(74, 222, 128, 0.2)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  historyCountDotText: {
+    color: '#bbf7d0',
+    fontSize: 11.5,
+    fontWeight: '800',
+  },
+  skeletonHistoryThumb: {
+    width: 72,
+    height: 72,
+    borderRadius: R.thumb,
+    backgroundColor: 'rgba(134, 239, 172, 0.12)',
+  },
+  skeletonHistoryTitle: {
+    width: '64%',
+    height: 15,
+    borderRadius: 7,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+  },
+  skeletonHistoryLatin: {
+    width: '45%',
+    height: 12,
+    borderRadius: 6,
+    marginTop: 5,
+    backgroundColor: 'rgba(134, 239, 172, 0.16)',
+  },
+  skeletonHistoryBadge: {
+    width: 110,
+    height: 20,
+    borderRadius: 8,
+    marginTop: 8,
+    backgroundColor: 'rgba(74, 222, 128, 0.14)',
+  },
 });

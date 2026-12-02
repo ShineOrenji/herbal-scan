@@ -427,6 +427,9 @@ function DetailBody({
       <BotanicalBackdrop />
 
       <Animated.ScrollView
+        overScrollMode="never"
+        bounces={false}
+        contentInsetAdjustmentBehavior="never"
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.scrollContent}
         scrollEventThrottle={16}
@@ -602,6 +605,9 @@ function DetailBody({
 
             {/* Segmen Tab */}
             <ScrollView
+        overScrollMode="never"
+        bounces={false}
+        contentInsetAdjustmentBehavior="never"
               horizontal
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.tabScrollRow}

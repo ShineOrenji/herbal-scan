@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
+  FlatList,
   Image,
   Platform,
   RefreshControl,
@@ -20,6 +21,8 @@ import * as ClassifierModule from '../../services/classifier';
 import { HerbalItem } from '../../types/herbal';
 import BotanicalBackdrop from '../../components/BotanicalBackdrop';
 import GlassView from '../../components/GlassView';
+import SkeletonBox from '../../components/SkeletonBox';
+import ScrollToTopButton from '../../components/ScrollToTopButton';
 import { C, R, SCREEN_BOTTOM_PAD, SCREEN_TOP_PAD, glass } from '../../constants/herbalTheme';
 
 let ExpoConstants: any = null;
@@ -32,12 +35,23 @@ try {
 }
 
 const GRID_GAP = 14;
+const CATALOG_CACHE_KEY = 'herbal_home_catalog_cache_v1';
+const SKELETON_ITEMS = [0, 1, 2, 3, 4, 5];
 
 type FilterCategory = {
   key: string;
   label: string;
   icon: keyof typeof Ionicons.glyphMap;
   count: number;
+};
+
+type ClassifiedEntry = {
+  item: any;
+  meta: {
+    isToxic: boolean;
+    categories: Set<string>;
+    badgeLabel: string;
+  };
 };
 
 const FILTER_DEFINITIONS: {
@@ -80,9 +94,6 @@ function getMetroHostIp(): string | null {
 
 function getCandidateApiBases(): string[] {
   const bases: string[] = [];
-
-  // IP lokal dipindahkan ke urutan akhir setelah server produksi
-
   const modules = [ApiModule, ClassifierModule];
   for (const mod of modules) {
     if (!mod) continue;
@@ -265,6 +276,114 @@ function classifyHerbalItem(item: any): {
   };
 }
 
+const SearchSkeletonCard = memo(function SearchSkeletonCard({ cardW }: { cardW: number }) {
+  return (
+    <View style={{ width: cardW }}>
+      <GlassView radius={26} intensity={32} contentStyle={styles.cardInner}>
+        <View style={[styles.media, { height: cardW * 0.88 }]}>
+          <SkeletonBox style={styles.skeletonMediaFill} />
+          <SkeletonBox style={styles.skeletonBadge} />
+        </View>
+        <View style={styles.cardText}>
+          <SkeletonBox style={styles.skeletonLineTitle} />
+          <SkeletonBox style={styles.skeletonLineSub} />
+          <SkeletonBox style={styles.skeletonLineBody} />
+        </View>
+      </GlassView>
+    </View>
+  );
+});
+
+const SearchPlantCard = memo(function SearchPlantCard({
+  entry,
+  cardW,
+  activeOrigin,
+  onPressSlug,
+}: {
+  entry: ClassifiedEntry;
+  cardW: number;
+  activeOrigin: string | null;
+  onPressSlug: (slug: string) => void;
+}) {
+  const { item, meta } = entry;
+  const resolvedImage = resolveDisplayImageUrl(item.image_url, activeOrigin);
+  const refCount = Number(item.references_count || 0);
+  const cleanPart = (item.plant_parts_used || '')
+    .replace(/\s*\([^)]*\)/g, '')
+    .split(',')[0]
+    .trim();
+
+  return (
+    <TouchableOpacity
+      activeOpacity={0.88}
+      style={{ width: cardW }}
+      onPress={() => onPressSlug(item.slug)}
+    >
+      <GlassView
+        radius={26}
+        intensity={32}
+        contentStyle={styles.cardInner}
+      >
+        <View style={[styles.media, { height: cardW * 0.88 }]}>
+          {resolvedImage ? (
+            <Image
+              source={{ uri: resolvedImage }}
+              style={styles.mediaImg}
+              resizeMode="cover"
+            />
+          ) : (
+            <View style={styles.mediaFallback}>
+              <Ionicons name="leaf" size={38} color="#4ade80" />
+            </View>
+          )}
+
+          <View
+            style={[
+              styles.badge,
+              { maxWidth: cardW - 34 },
+              meta.isToxic && styles.badgeToxic,
+            ]}
+          >
+            <Text style={styles.badgeText} numberOfLines={1}>
+              {meta.badgeLabel}
+            </Text>
+          </View>
+
+          <View style={styles.mediaBottomRow}>
+            {cleanPart ? (
+              <View style={styles.partTag}>
+                <Text style={styles.partTagText} numberOfLines={1}>
+                  {cleanPart}
+                </Text>
+              </View>
+            ) : (
+              <View />
+            )}
+            {refCount > 0 && (
+              <View style={styles.journalTag}>
+                <Ionicons name="book-outline" size={10} color="#bbf7d0" />
+                <Text style={styles.journalTagText}>{refCount}</Text>
+              </View>
+            )}
+          </View>
+        </View>
+
+        <View style={styles.cardText}>
+          <Text style={styles.name} numberOfLines={1}>
+            {item.name}
+          </Text>
+          <Text style={styles.latin} numberOfLines={1}>
+            {item.scientific_name}
+          </Text>
+          <Text style={styles.usage} numberOfLines={2}>
+            {item.traditional_usage || item.description}
+          </Text>
+        </View>
+      </GlassView>
+    </TouchableOpacity>
+  );
+});
+
 export default function SearchScreen() {
   const router = useRouter();
   const { width: screenWidth } = useWindowDimensions();
@@ -277,99 +396,138 @@ export default function SearchScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [transitionDone, setTransitionDone] = useState(false);
+  const [showBackToTop, setShowBackToTop] = useState(false);
+  const flatListRef = useRef<any>(null);
 
-  const loadHerbals = useCallback(
-    async (isRefresh = false) => {
-      if (isRefresh) setRefreshing(true);
+  const hasDataRef = useRef(false);
+  const lastFetchedAtRef = useRef(0);
 
-      try {
-        let list: HerbalItem[] = [];
-        let matchedOrigin: string | null = null;
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const raf = requestAnimationFrame(() => {
+      timer = setTimeout(() => setTransitionDone(true), 50);
+    });
+    return () => {
+      cancelAnimationFrame(raf);
+      if (timer) clearTimeout(timer);
+    };
+  }, []);
 
-        const apiAny = ApiModule as any;
-        const fnCandidates = [
-          apiAny.getHerbalsApi,
-          apiAny.getHerbals,
-          apiAny.getHerbalList,
-          apiAny.fetchHerbals,
-          apiAny.getAllHerbals,
-        ].filter((fn) => typeof fn === 'function');
+  useEffect(() => {
+    AsyncStorage.getItem(CATALOG_CACHE_KEY)
+      .then((raw) => {
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          hasDataRef.current = true;
+          setAllHerbals((prev) => (prev.length > 0 ? prev : parsed));
+          setLoading(false);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
-        for (const fn of fnCandidates) {
+  const loadHerbals = useCallback(async (isRefresh = false) => {
+    const now = Date.now();
+    if (!isRefresh && hasDataRef.current && now - lastFetchedAtRef.current < 30000) {
+      return;
+    }
+
+    if (isRefresh) setRefreshing(true);
+
+    try {
+      let list: HerbalItem[] = [];
+      let matchedOrigin: string | null = null;
+
+      const apiAny = ApiModule as any;
+      const fnCandidates = [
+        apiAny.getHerbalsApi,
+        apiAny.getHerbals,
+        apiAny.getHerbalList,
+        apiAny.fetchHerbals,
+        apiAny.getAllHerbals,
+      ].filter((fn) => typeof fn === 'function');
+
+      for (const fn of fnCandidates) {
+        try {
+          const res = await fn();
+          const extracted = deepExtractArray(res);
+          if (extracted.length > 0) {
+            list = extracted;
+            break;
+          }
+        } catch {
+          // Lanjut ke kandidat URL berikutnya
+        }
+      }
+
+      if (list.length === 0) {
+        const bases = getCandidateApiBases();
+        for (const base of bases) {
+          const endpoint = base.endsWith('/herbals') ? base : `${base}/herbals`;
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 8000);
+
           try {
-            const res = await fn();
-            const extracted = deepExtractArray(res);
+            const response = await fetch(endpoint, {
+              method: 'GET',
+              headers: { Accept: 'application/json' },
+              signal: controller.signal,
+            });
+            clearTimeout(timer);
+
+            if (!response.ok) continue;
+
+            const json = await response.json();
+            const extracted = deepExtractArray(json);
             if (extracted.length > 0) {
               list = extracted;
+              const originMatch = endpoint.match(/^(https?:\/\/[^/]+)/i);
+              if (originMatch?.[1]) {
+                matchedOrigin = originMatch[1];
+              }
               break;
             }
           } catch {
-            // Lanjut ke kandidat URL berikutnya
+            clearTimeout(timer);
           }
         }
-
-        if (list.length === 0) {
-          const bases = getCandidateApiBases();
-          for (const base of bases) {
-            const endpoint = base.endsWith('/herbals') ? base : `${base}/herbals`;
-            const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), 8000);
-
-            try {
-              const response = await fetch(endpoint, {
-                method: 'GET',
-                headers: { Accept: 'application/json' },
-                signal: controller.signal,
-              });
-              clearTimeout(timer);
-
-              if (!response.ok) continue;
-
-              const json = await response.json();
-              const extracted = deepExtractArray(json);
-              if (extracted.length > 0) {
-                list = extracted;
-                const originMatch = endpoint.match(/^(https?:\/\/[^/]+)/i);
-                if (originMatch?.[1]) {
-                  matchedOrigin = originMatch[1];
-                }
-                break;
-              }
-            } catch {
-              clearTimeout(timer);
-            }
-          }
-        }
-
-        if (matchedOrigin) {
-          setActiveOrigin(matchedOrigin);
-        }
-
-        if (list.length > 0) {
-          setAllHerbals(list);
-          setConnectionError(null);
-        } else if (allHerbals.length === 0) {
-          setConnectionError(
-            'Tidak dapat terhubung ke server HerbalScan. Periksa koneksi internet Anda lalu coba lagi.'
-          );
-        }
-      } finally {
-        setLoading(false);
-        setRefreshing(false);
       }
-    },
-    [allHerbals.length]
-  );
+
+      if (matchedOrigin) {
+        setActiveOrigin(matchedOrigin);
+      }
+
+      if (list.length > 0) {
+        hasDataRef.current = true;
+        lastFetchedAtRef.current = Date.now();
+        setAllHerbals(list);
+        setConnectionError(null);
+        AsyncStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify(list)).catch(() => {});
+      } else if (!hasDataRef.current) {
+        setConnectionError(
+          'Tidak dapat terhubung ke server HerbalScan. Periksa koneksi internet Anda lalu coba lagi.'
+        );
+      }
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
 
   useFocusEffect(
     useCallback(() => {
-      loadHerbals(false);
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const raf = requestAnimationFrame(() => {
+        timer = setTimeout(() => loadHerbals(false), 80);
+      });
+      return () => {
+        cancelAnimationFrame(raf);
+        if (timer) clearTimeout(timer);
+      };
     }, [loadHerbals])
   );
-
-  useEffect(() => {
-    loadHerbals(false);
-  }, [loadHerbals]);
 
   const classifiedItems = useMemo(() => {
     return allHerbals.map((item: any) => ({
@@ -407,11 +565,6 @@ export default function SearchScreen() {
     }
   }, [availableFilters, selectedCategory]);
 
-  const curatedCount = useMemo(
-    () => allHerbals.filter((item: any) => Boolean(item?.is_curated)).length,
-    [allHerbals]
-  );
-
   const filteredList = useMemo(() => {
     const q = query.trim().toLowerCase();
 
@@ -433,26 +586,21 @@ export default function SearchScreen() {
   }, [classifiedItems, query, selectedCategory]);
 
   const activeFilterObj = availableFilters.find((f) => f.key === selectedCategory);
+  const showSkeleton = !transitionDone || (loading && allHerbals.length === 0);
 
-  return (
-    <View style={styles.screen}>
-      <StatusBar barStyle="light-content" translucent backgroundColor="transparent" />
+  const handleOpenDetail = useCallback(
+    (slug: string) => {
+      router.push({
+        pathname: '/detail/[slug]',
+        params: { slug },
+      } as any);
+    },
+    [router]
+  );
 
-      <BotanicalBackdrop tone="soft" />
-
-      <ScrollView
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={() => loadHerbals(true)}
-            tintColor="#4ade80"
-            colors={['#4ade80']}
-          />
-        }
-        contentContainerStyle={styles.scrollContent}
-      >
+  const listHeader = useMemo(
+    () => (
+      <View>
         {/* Header Judul & Statistik Katalog */}
         <View style={styles.titleBlock}>
           <View style={styles.titleRow}>
@@ -471,7 +619,7 @@ export default function SearchScreen() {
           </Text>
         </View>
 
-        {/* Bilah Pencarian + Filter Kategori (Diam di atas, transparan tanpa menempel saat scroll) */}
+        {/* Bilah Pencarian + Filter Kategori */}
         <View style={styles.controlsBlock}>
           <View style={styles.searchBarWrap}>
             <GlassView
@@ -571,8 +719,8 @@ export default function SearchScreen() {
           </ScrollView>
         </View>
 
-        {/* Daftar Hasil Katalog */}
-        <View style={styles.resultsBlock}>
+        {/* Sub-header Hasil */}
+        <View style={styles.resultsHeaderBlock}>
           <View style={styles.resultHeadRow}>
             <Text style={styles.resultHead}>
               {query.trim()
@@ -581,149 +729,150 @@ export default function SearchScreen() {
                 ? `Kategori ${activeFilterObj?.label || ''}`
                 : 'Koleksi Botani'}
             </Text>
-            <Text style={styles.resultCount}>{filteredList.length} spesies</Text>
+            <Text style={styles.resultCount}>
+              {showSkeleton ? 'Menyiapkan...' : `${filteredList.length} spesies`}
+            </Text>
           </View>
-
-          {loading ? (
-            <GlassView radius={28} contentStyle={styles.stateBox}>
-              <ActivityIndicator size="large" color="#4ade80" />
-              <Text style={styles.stateText}>Memuat katalog botani dari server...</Text>
-            </GlassView>
-          ) : connectionError && allHerbals.length === 0 ? (
-            <GlassView radius={28} contentStyle={styles.stateBox}>
-              <View style={[styles.stateIcon, { backgroundColor: 'rgba(250, 204, 21, 0.16)' }]}>
-                <Ionicons name="cloud-offline-outline" size={30} color="#fde047" />
-              </View>
-              <Text style={styles.stateTitle}>Katalog Belum Terjangkau</Text>
-              <Text style={styles.stateText}>{connectionError}</Text>
-              <TouchableOpacity style={styles.resetBtn} onPress={() => loadHerbals(true)}>
-                <Text style={styles.resetBtnText}>Muat Ulang Katalog</Text>
-              </TouchableOpacity>
-            </GlassView>
-          ) : filteredList.length === 0 ? (
-            <GlassView radius={28} contentStyle={styles.stateBox}>
-              <View style={styles.stateIcon}>
-                <Ionicons name="leaf-outline" size={30} color="#86efac" />
-              </View>
-              <Text style={styles.stateTitle}>Spesimen Tidak Ditemukan</Text>
-              <Text style={styles.stateText}>
-                Coba kata kunci lain, atur ulang filter, atau pindai langsung tanaman baru menggunakan kamera.
-              </Text>
-              <View style={styles.emptyActionsRow}>
-                {(query.length > 0 || selectedCategory !== 'semua') && (
-                  <TouchableOpacity
-                    style={styles.resetBtn}
-                    onPress={() => {
-                      setQuery('');
-                      setSelectedCategory('semua');
-                    }}
-                  >
-                    <Text style={styles.resetBtnText}>Atur Ulang Filter</Text>
-                  </TouchableOpacity>
-                )}
-                <TouchableOpacity
-                  style={styles.scanCtaBtn}
-                  onPress={() => router.push('/(tabs)/scan' as any)}
-                >
-                  <Ionicons name="scan-outline" size={15} color="#bbf7d0" />
-                  <Text style={styles.scanCtaText}>Pindai Tanaman</Text>
-                </TouchableOpacity>
-              </View>
-            </GlassView>
-          ) : (
-            <View style={styles.grid}>
-              {filteredList.map(({ item, meta }, idx) => {
-                const resolvedImage = resolveDisplayImageUrl(item.image_url, activeOrigin);
-                const refCount = Number(item.references_count || 0);
-                const cleanPart = (item.plant_parts_used || '')
-                  .replace(/\s*\([^)]*\)/g, '')
-                  .split(',')[0]
-                  .trim();
-
-                return (
-                  <TouchableOpacity
-                    key={item.slug || String(item.id ?? idx)}
-                    activeOpacity={0.88}
-                    style={{ width: cardW }}
-                    onPress={() =>
-                      router.push({
-                        pathname: '/detail/[slug]',
-                        params: { slug: item.slug },
-                      } as any)
-                    }
-                  >
-                    <GlassView
-                      radius={26}
-                      intensity={32}
-                      contentStyle={styles.cardInner}
-                    >
-                      <View style={[styles.media, { height: cardW * 0.88 }]}>
-                        {resolvedImage ? (
-                          <Image
-                            source={{ uri: resolvedImage }}
-                            style={styles.mediaImg}
-                            resizeMode="cover"
-                          />
-                        ) : (
-                          <View style={styles.mediaFallback}>
-                            <Ionicons
-                              name="leaf"
-                              size={38}
-                              color="#4ade80"
-                            />
-                          </View>
-                        )}
-
-                        <View
-                          style={[
-                            styles.badge,
-                            { maxWidth: cardW - 34 },
-                            meta.isToxic && styles.badgeToxic,
-                          ]}
-                        >
-                          <Text style={styles.badgeText} numberOfLines={1}>
-                            {meta.badgeLabel}
-                          </Text>
-                        </View>
-
-                        <View style={styles.mediaBottomRow}>
-                          {cleanPart ? (
-                            <View style={styles.partTag}>
-                              <Text style={styles.partTagText} numberOfLines={1}>
-                                {cleanPart}
-                              </Text>
-                            </View>
-                          ) : (
-                            <View />
-                          )}
-                          {refCount > 0 && (
-                            <View style={styles.journalTag}>
-                              <Ionicons name="book-outline" size={10} color="#bbf7d0" />
-                              <Text style={styles.journalTagText}>{refCount}</Text>
-                            </View>
-                          )}
-                        </View>
-                      </View>
-
-                      <View style={styles.cardText}>
-                        <Text style={styles.name} numberOfLines={1}>
-                          {item.name}
-                        </Text>
-                        <Text style={styles.latin} numberOfLines={1}>
-                          {item.scientific_name}
-                        </Text>
-                        <Text style={styles.usage} numberOfLines={2}>
-                          {item.traditional_usage || item.description}
-                        </Text>
-                      </View>
-                    </GlassView>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-          )}
         </View>
-      </ScrollView>
+      </View>
+    ),
+    [
+      allHerbals.length,
+      query,
+      filteredList.length,
+      availableFilters,
+      selectedCategory,
+      activeFilterObj?.label,
+      showSkeleton,
+    ]
+  );
+
+  const renderPlantItem = useCallback(
+    ({ item }: { item: ClassifiedEntry }) => (
+      <SearchPlantCard
+        entry={item}
+        cardW={cardW}
+        activeOrigin={activeOrigin}
+        onPressSlug={handleOpenDetail}
+      />
+    ),
+    [cardW, activeOrigin, handleOpenDetail]
+  );
+
+  const keyExtractor = useCallback(
+    (entry: ClassifiedEntry, idx: number) =>
+      entry.item?.slug || String(entry.item?.id ?? idx),
+    []
+  );
+
+  return (
+    <View style={styles.screen}>
+      <StatusBar barStyle="light-content" translucent backgroundColor="transparent" />
+
+      <BotanicalBackdrop tone="soft" />
+
+      {showSkeleton ? (
+        <ScrollView
+          showsVerticalScrollIndicator={false}
+          overScrollMode="never"
+          bounces={false}
+          contentInsetAdjustmentBehavior="never"
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={styles.scrollContent}
+        >
+          {listHeader}
+          <View style={styles.skeletonGrid}>
+            {SKELETON_ITEMS.map((idx) => (
+              <SearchSkeletonCard key={idx} cardW={cardW} />
+            ))}
+          </View>
+        </ScrollView>
+      ) : (
+        <FlatList
+          ref={flatListRef}
+          onScroll={(e) => {
+            const shouldShow = e.nativeEvent.contentOffset.y > 420;
+            setShowBackToTop((prev) => (prev === shouldShow ? prev : shouldShow));
+          }}
+          scrollEventThrottle={120}
+          data={filteredList}
+          numColumns={2}
+          keyExtractor={keyExtractor}
+          renderItem={renderPlantItem}
+          ListHeaderComponent={listHeader}
+          columnWrapperStyle={styles.columnWrapper}
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+          overScrollMode="never"
+          bounces={false}
+          contentInsetAdjustmentBehavior="never"
+          keyboardShouldPersistTaps="handled"
+          initialNumToRender={6}
+          maxToRenderPerBatch={6}
+          windowSize={5}
+          updateCellsBatchingPeriod={50}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={() => loadHerbals(true)}
+              progressViewOffset={SCREEN_TOP_PAD}
+              tintColor="#4ade80"
+              colors={['#4ade80']}
+            />
+          }
+          ListEmptyComponent={
+            <View style={styles.emptyWrap}>
+              {connectionError && allHerbals.length === 0 ? (
+                <GlassView radius={28} contentStyle={styles.stateBox}>
+                  <View style={[styles.stateIcon, { backgroundColor: 'rgba(250, 204, 21, 0.16)' }]}>
+                    <Ionicons name="cloud-offline-outline" size={30} color="#fde047" />
+                  </View>
+                  <Text style={styles.stateTitle}>Katalog Belum Terjangkau</Text>
+                  <Text style={styles.stateText}>{connectionError}</Text>
+                  <TouchableOpacity style={styles.resetBtn} onPress={() => loadHerbals(true)}>
+                    <Text style={styles.resetBtnText}>Muat Ulang Katalog</Text>
+                  </TouchableOpacity>
+                </GlassView>
+              ) : (
+                <GlassView radius={28} contentStyle={styles.stateBox}>
+                  <View style={styles.stateIcon}>
+                    <Ionicons name="leaf-outline" size={30} color="#86efac" />
+                  </View>
+                  <Text style={styles.stateTitle}>Spesimen Tidak Ditemukan</Text>
+                  <Text style={styles.stateText}>
+                    Coba kata kunci lain, atur ulang filter, atau pindai langsung tanaman baru menggunakan kamera.
+                  </Text>
+                  <View style={styles.emptyActionsRow}>
+                    {(query.length > 0 || selectedCategory !== 'semua') && (
+                      <TouchableOpacity
+                        style={styles.resetBtn}
+                        onPress={() => {
+                          setQuery('');
+                          setSelectedCategory('semua');
+                        }}
+                      >
+                        <Text style={styles.resetBtnText}>Atur Ulang Filter</Text>
+                      </TouchableOpacity>
+                    )}
+                    <TouchableOpacity
+                      style={styles.scanCtaBtn}
+                      onPress={() => router.push('/(tabs)/scan' as any)}
+                    >
+                      <Ionicons name="scan-outline" size={15} color="#bbf7d0" />
+                      <Text style={styles.scanCtaText}>Pindai Tanaman</Text>
+                    </TouchableOpacity>
+                  </View>
+                </GlassView>
+              )}
+            </View>
+          }
+        />
+      )}
+
+      <ScrollToTopButton
+        visible={showBackToTop && !showSkeleton}
+        onPress={() => flatListRef.current?.scrollToOffset({ offset: 0, animated: true })}
+      />
     </View>
   );
 }
@@ -853,7 +1002,7 @@ const styles = StyleSheet.create({
     color: C.ink,
   },
 
-  resultsBlock: {
+  resultsHeaderBlock: {
     paddingHorizontal: 20,
     paddingTop: 18,
   },
@@ -865,6 +1014,22 @@ const styles = StyleSheet.create({
   },
   resultHead: { fontSize: 18, fontWeight: '800', color: C.white },
   resultCount: { fontSize: 12.5, color: C.leafSoft, fontWeight: '700' },
+
+  columnWrapper: {
+    paddingHorizontal: 20,
+    justifyContent: 'space-between',
+    marginBottom: GRID_GAP,
+  },
+  skeletonGrid: {
+    paddingHorizontal: 20,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    gap: GRID_GAP,
+  },
+  emptyWrap: {
+    paddingHorizontal: 20,
+  },
 
   stateBox: { padding: 28, alignItems: 'center', gap: 10 },
   stateIcon: {
@@ -910,7 +1075,6 @@ const styles = StyleSheet.create({
   },
   scanCtaText: { color: '#bbf7d0', fontSize: 12.5, fontWeight: '800' },
 
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: GRID_GAP },
   cardInner: { padding: 9 },
   media: {
     width: '100%',
@@ -924,6 +1088,39 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(74, 222, 128, 0.18)',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  skeletonMediaFill: {
+    flex: 1,
+    backgroundColor: 'rgba(134, 239, 172, 0.10)',
+  },
+  skeletonBadge: {
+    position: 'absolute',
+    top: 8,
+    left: 8,
+    width: 68,
+    height: 18,
+    borderRadius: R.pill,
+    backgroundColor: 'rgba(255, 255, 255, 0.12)',
+  },
+  skeletonLineTitle: {
+    width: '78%',
+    height: 14,
+    borderRadius: 7,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+  },
+  skeletonLineSub: {
+    width: '56%',
+    height: 11,
+    borderRadius: 6,
+    marginTop: 4,
+    backgroundColor: 'rgba(134, 239, 172, 0.16)',
+  },
+  skeletonLineBody: {
+    width: '92%',
+    height: 22,
+    borderRadius: 7,
+    marginTop: 5,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
   },
   badge: {
     position: 'absolute',

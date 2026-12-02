@@ -1,15 +1,17 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Image,
   Modal,
+  NativeScrollEvent,
+  NativeSyntheticEvent,
   RefreshControl,
   ScrollView,
   StatusBar,
   StyleSheet,
   Text,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
@@ -18,6 +20,8 @@ import * as ApiModule from '../../services/api';
 import * as ClassifierModule from '../../services/classifier';
 import { HerbalItem } from '../../types/herbal';
 import BotanicalBackdrop from '../../components/BotanicalBackdrop';
+import SkeletonBox from '../../components/SkeletonBox';
+import ScrollToTopButton from '../../components/ScrollToTopButton';
 import HerbBotModal from '../../components/HerbBotModal';
 import HerbBotBanner from '../../components/HerbBotBanner';
 import {
@@ -130,7 +134,108 @@ const HOME_CATALOG_CACHE_KEY = "herbal_home_catalog_cache_v1";
 // Logo HerbalScan
 const HERBAL_LOGO = require('../../assets/herbal_icon.png');
 
+const HOME_GRID_GAP = 14;
+
+const HomeSkeletonCard = memo(function HomeSkeletonCard({ cardW }: { cardW: number }) {
+  return (
+    <View style={[styles.gridPlantCard, { width: cardW }]}>
+      <View style={[styles.gridMedia, { height: cardW * 0.88 }]}>
+        <SkeletonBox style={styles.skeletonGridMediaFill} />
+        <SkeletonBox style={styles.skeletonGridBadge} />
+      </View>
+      <View style={styles.gridCardText}>
+        <SkeletonBox style={styles.skeletonHomeTitle} />
+        <SkeletonBox style={styles.skeletonHomeLatin} />
+        <SkeletonBox style={styles.skeletonHomeDesc} />
+      </View>
+    </View>
+  );
+});
+
+const HomePlantCard = memo(function HomePlantCard({
+  item,
+  cardW,
+  onPressSlug,
+}: {
+  item: any;
+  cardW: number;
+  onPressSlug: (slug: string) => void;
+}) {
+  const badge = getHerbalKeywordBadge(item);
+  const refCount = Number(item?.references_count ?? 0);
+  const cleanPart = (item?.plant_parts_used || '')
+    .replace(/\s*\([^)]*\)/g, '')
+    .split(',')[0]
+    .trim();
+
+  return (
+    <TouchableOpacity
+      activeOpacity={0.88}
+      style={[styles.gridPlantCard, { width: cardW }]}
+      onPress={() => onPressSlug(item.slug)}
+    >
+      <View style={[styles.gridMedia, { height: cardW * 0.88 }]}>
+        {item.image_url ? (
+          <Image
+            source={{ uri: item.image_url }}
+            style={styles.gridMediaImg}
+            resizeMode="cover"
+          />
+        ) : (
+          <View style={styles.gridMediaFallback}>
+            <Ionicons name="leaf" size={34} color="#4ade80" />
+          </View>
+        )}
+
+        <View
+          style={[
+            styles.gridBadge,
+            { maxWidth: cardW - 34 },
+            badge.toxic && styles.gridBadgeToxic,
+          ]}
+        >
+          <Text style={styles.gridBadgeText} numberOfLines={1}>
+            {badge.label}
+          </Text>
+        </View>
+
+        <View style={styles.gridMediaBottomRow}>
+          {cleanPart ? (
+            <View style={styles.gridPartTag}>
+              <Text style={styles.gridPartTagText} numberOfLines={1}>
+                {cleanPart}
+              </Text>
+            </View>
+          ) : (
+            <View />
+          )}
+          {refCount > 0 && (
+            <View style={styles.gridJournalTag}>
+              <Ionicons name="book-outline" size={10} color="#bbf7d0" />
+              <Text style={styles.gridJournalTagText}>{refCount}</Text>
+            </View>
+          )}
+        </View>
+      </View>
+
+      <View style={styles.gridCardText}>
+        <Text style={styles.gridPlantName} numberOfLines={1}>
+          {item.name}
+        </Text>
+        <Text style={styles.gridPlantScientific} numberOfLines={1}>
+          {item.scientific_name}
+        </Text>
+        <Text style={styles.gridPlantDesc} numberOfLines={2}>
+          {item.traditional_usage || item.description}
+        </Text>
+      </View>
+    </TouchableOpacity>
+  );
+});
+
 export default function HomeScreen() {
+  const { width: screenWidth } = useWindowDimensions();
+  const cardW = (screenWidth - 40 - HOME_GRID_GAP) / 2;
   const [aboutVisible, setAboutVisible] = useState(false);
   const router = useRouter();
   const [allHerbals, setAllHerbals] = useState<HerbalItem[]>([]);
@@ -139,6 +244,11 @@ export default function HomeScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [botVisible, setBotVisible] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const [visibleLimit, setVisibleLimit] = useState(16);
+  const [showBackToTop, setShowBackToTop] = useState(false);
+  const scrollViewRef = useRef<any>(null);
+  const hasDataRef = useRef(false);
+  const lastFetchedAtRef = useRef(0);
 
   useEffect(() => {
     AsyncStorage.getItem(HOME_CATALOG_CACHE_KEY)
@@ -146,19 +256,19 @@ export default function HomeScreen() {
         if (!raw) return;
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed) && parsed.length > 0) {
+          hasDataRef.current = true;
           setAllHerbals((prev) => (prev.length > 0 ? prev : dedupeHerbals(parsed)));
           setLoading(false);
-          parsed.slice(0, 16).forEach((it: any) => {
-            if (it?.image_url && typeof it.image_url === "string" && it.image_url.startsWith("http")) {
-              Image.prefetch(it.image_url).catch(() => {});
-            }
-          });
         }
       })
       .catch(() => {});
   }, []);
 
-  const fetchHerbals = useCallback(async () => {
+  const fetchHerbals = useCallback(async (force = false) => {
+    const now = Date.now();
+    if (!force && hasDataRef.current && now - lastFetchedAtRef.current < 30000) {
+      return;
+    }
     setFetchError(null);
     try {
       const apiAny = ApiModule as any;
@@ -219,13 +329,10 @@ export default function HomeScreen() {
       }
 
       const cleanList = dedupeHerbals(parsedList);
+      hasDataRef.current = cleanList.length > 0;
+      lastFetchedAtRef.current = Date.now();
       setAllHerbals(cleanList);
       AsyncStorage.setItem(HOME_CATALOG_CACHE_KEY, JSON.stringify(cleanList)).catch(() => {});
-      parsedList.slice(0, 16).forEach((it: any) => {
-        if (it?.image_url && typeof it.image_url === "string" && it.image_url.startsWith("http")) {
-          Image.prefetch(it.image_url).catch(() => {});
-        }
-      });
     } catch (err: any) {
       setFetchError(
         err?.response?.data?.message ||
@@ -240,18 +347,47 @@ export default function HomeScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      fetchHerbals();
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const raf = requestAnimationFrame(() => {
+        timer = setTimeout(() => fetchHerbals(false), 80);
+      });
+      return () => {
+        cancelAnimationFrame(raf);
+        if (timer) clearTimeout(timer);
+      };
     }, [fetchHerbals])
   );
 
   useEffect(() => {
-    fetchHerbals();
-  }, [fetchHerbals]);
+    setVisibleLimit(16);
+  }, [activeFilter]);
 
   const onRefresh = () => {
     setRefreshing(true);
-    fetchHerbals();
+    fetchHerbals(true);
   };
+
+  const handleOpenDetail = useCallback(
+    (slug: string) => {
+      router.push({
+        pathname: '/detail/[slug]',
+        params: { slug },
+      } as any);
+    },
+    [router]
+  );
+
+  const handleMainScroll = useCallback(
+    (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const { layoutMeasurement, contentOffset, contentSize } = e.nativeEvent;
+      const shouldShow = contentOffset.y > 420;
+      setShowBackToTop((prev) => (prev === shouldShow ? prev : shouldShow));
+      if (layoutMeasurement.height + contentOffset.y >= contentSize.height - 520) {
+        setVisibleLimit((prev) => prev + 20);
+      }
+    },
+    []
+  );
 
   const displayedHerbals = useMemo(() => {
     return allHerbals.filter((item: any) => {
@@ -305,12 +441,19 @@ export default function HomeScreen() {
       <BotanicalBackdrop tone="soft" />
 
       <ScrollView
+        ref={scrollViewRef}
         showsVerticalScrollIndicator={false}
+        overScrollMode="never"
+        bounces={false}
+        contentInsetAdjustmentBehavior="never"
+        onScroll={handleMainScroll}
+        scrollEventThrottle={120}
         contentContainerStyle={styles.scrollContent}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
             onRefresh={onRefresh}
+            progressViewOffset={SCREEN_TOP_PAD}
             tintColor="#4ade80"
             colors={['#16a34a']}
           />
@@ -508,10 +651,11 @@ export default function HomeScreen() {
           })}
         </ScrollView>
 
-        {loading ? (
-          <View style={styles.loadingBox}>
-            <ActivityIndicator size="large" color="#4ade80" />
-            <Text style={styles.loadingText}>Memuat katalog botani...</Text>
+        {loading && allHerbals.length === 0 ? (
+          <View style={styles.catalogGrid}>
+            {[0, 1, 2, 3].map((idx) => (
+              <HomeSkeletonCard key={idx} cardW={cardW} />
+            ))}
           </View>
         ) : fetchError && allHerbals.length === 0 ? (
           <View style={styles.emptyGlassCard}>
@@ -522,7 +666,7 @@ export default function HomeScreen() {
               style={styles.retryPillBtn}
               onPress={() => {
                 setLoading(true);
-                fetchHerbals();
+                fetchHerbals(true);
               }}
             >
               <Text style={styles.retryPillText}>Coba Lagi</Text>
@@ -545,79 +689,24 @@ export default function HomeScreen() {
             )}
           </View>
         ) : (
-          <View style={styles.cardsStack}>
-            {displayedHerbals.map((item: any, idx: number) => {
-              const badge = getHerbalKeywordBadge(item);
-              return (
-                <TouchableOpacity
-                  key={item.slug || String(item.id ?? idx)}
-                  activeOpacity={0.86}
-                  style={styles.plantGlassCard}
-                  onPress={() =>
-                    router.push({
-                      pathname: '/detail/[slug]',
-                      params: { slug: item.slug },
-                    } as any)
-                  }
-                >
-                  {item.image_url ? (
-                    <Image
-                      source={{ uri: item.image_url }}
-                      style={styles.plantThumb}
-                      resizeMode="cover"
-                    />
-                  ) : (
-                    <View style={styles.plantFallbackBadge}>
-                      <Ionicons
-                        name="leaf"
-                        size={26}
-                        color="#4ade80"
-                      />
-                    </View>
-                  )}
-
-                  <View style={styles.plantCardContent}>
-                    <View style={styles.plantCardTopRow}>
-                      <Text style={styles.plantName} numberOfLines={1}>
-                        {item.name}
-                      </Text>
-                      {(badge.toxic || (item.name || "").length <= 20) && (
-                        <View
-                          style={[
-                            styles.keywordTagBadge,
-                            badge.toxic && styles.keywordTagBadgeToxic,
-                          ]}
-                        >
-                          <Text
-                            numberOfLines={1}
-                            style={[
-                              styles.keywordTagText,
-                              badge.toxic && { color: '#ffffff' },
-                            ]}
-                          >
-                            {badge.label}
-                          </Text>
-                        </View>
-                      )}
-                    </View>
-
-                    <Text style={styles.plantScientific} numberOfLines={1}>
-                      {item.scientific_name}
-                    </Text>
-
-                    <Text style={styles.plantDesc} numberOfLines={2}>
-                      {item.traditional_usage || item.description}
-                    </Text>
-                  </View>
-
-                  <Ionicons name="chevron-forward" size={18} color={C.textFaint} />
-                </TouchableOpacity>
-              );
-            })}
+          <View style={styles.catalogGrid}>
+            {displayedHerbals.slice(0, visibleLimit).map((item: any, idx: number) => (
+              <HomePlantCard
+                key={item.slug || String(item.id ?? idx)}
+                item={item}
+                cardW={cardW}
+                onPressSlug={handleOpenDetail}
+              />
+            ))}
           </View>
         )}
       </ScrollView>
     
+      <ScrollToTopButton
+        visible={showBackToTop}
+        onPress={() => scrollViewRef.current?.scrollTo({ y: 0, animated: true })}
+      />
+
       <HerbBotModal visible={botVisible} onClose={() => setBotVisible(false)} />
 
       <Modal
@@ -1157,6 +1246,139 @@ const styles = StyleSheet.create({
     color: C.textSoft,
     lineHeight: 17.5,
     marginTop: 2,
+  },
+  skeletonThumb: {
+    width: 70,
+    height: 70,
+    borderRadius: R.thumb,
+    backgroundColor: 'rgba(134, 239, 172, 0.12)',
+  },
+  skeletonHomeTitle: {
+    width: '62%',
+    height: 15,
+    borderRadius: 7,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+  },
+  skeletonHomeLatin: {
+    width: '46%',
+    height: 12,
+    borderRadius: 6,
+    marginTop: 4,
+    backgroundColor: 'rgba(134, 239, 172, 0.16)',
+  },
+  skeletonHomeDesc: {
+    width: '90%',
+    height: 22,
+    borderRadius: 7,
+    marginTop: 5,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+  },
+  catalogGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    gap: HOME_GRID_GAP,
+  },
+  gridPlantCard: {
+    borderRadius: 26,
+    padding: 9,
+    ...glass,
+  },
+  gridMedia: {
+    width: '100%',
+    borderRadius: 19,
+    overflow: 'hidden',
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+  },
+  gridMediaImg: { width: '100%', height: '100%' },
+  gridMediaFallback: {
+    flex: 1,
+    backgroundColor: 'rgba(74, 222, 128, 0.18)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  gridBadge: {
+    position: 'absolute',
+    top: 8,
+    left: 8,
+    backgroundColor: 'rgba(9, 29, 18, 0.78)',
+    borderWidth: 1,
+    borderColor: 'rgba(134, 239, 172, 0.4)',
+    paddingHorizontal: 9,
+    paddingVertical: 3.5,
+    borderRadius: R.pill,
+  },
+  gridBadgeToxic: {
+    backgroundColor: 'rgba(220, 38, 38, 0.92)',
+    borderColor: 'rgba(252, 165, 165, 0.6)',
+  },
+  gridBadgeText: { color: C.white, fontSize: 9.5, fontWeight: '800' },
+  gridMediaBottomRow: {
+    position: 'absolute',
+    left: 8,
+    right: 8,
+    bottom: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+  },
+  gridPartTag: {
+    backgroundColor: 'rgba(6, 22, 13, 0.76)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.12)',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: R.pill,
+    maxWidth: '68%',
+  },
+  gridPartTagText: {
+    color: 'rgba(236, 253, 245, 0.92)',
+    fontSize: 9.5,
+    fontWeight: '700',
+  },
+  gridJournalTag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: 'rgba(20, 83, 45, 0.85)',
+    borderWidth: 1,
+    borderColor: 'rgba(134, 239, 172, 0.35)',
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: R.pill,
+  },
+  gridJournalTagText: {
+    color: '#bbf7d0',
+    fontSize: 9.5,
+    fontWeight: '800',
+  },
+  gridCardText: { paddingHorizontal: 5, paddingTop: 10, paddingBottom: 5, gap: 2 },
+  gridPlantName: { fontSize: 14.5, fontWeight: '800', color: C.white },
+  gridPlantScientific: {
+    fontSize: 11.5,
+    fontStyle: 'italic',
+    color: C.leafSoft,
+    fontWeight: '600',
+  },
+  gridPlantDesc: {
+    fontSize: 11.5,
+    lineHeight: 16.5,
+    color: C.textSoft,
+    marginTop: 3,
+  },
+  skeletonGridMediaFill: {
+    flex: 1,
+    backgroundColor: 'rgba(134, 239, 172, 0.10)',
+  },
+  skeletonGridBadge: {
+    position: 'absolute',
+    top: 8,
+    left: 8,
+    width: 68,
+    height: 18,
+    borderRadius: R.pill,
+    backgroundColor: 'rgba(255, 255, 255, 0.12)',
   },
   plantThumb: {
     width: 70,
