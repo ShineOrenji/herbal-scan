@@ -517,7 +517,10 @@ class HerbalController extends Controller
             if (trim((string) ($plantData['scientific_name'] ?? '')) === '') {
                 continue;
             }
-            $confidence = max(55, $confidence);
+            if (!$isConfidentSpecies || $confidence < 52) {
+                $lowConfMsg = 'Ciri morfologi daun/batang pada foto belum cukup jelas untuk dipastikan spesiesnya. Dekatkan kamera 15–30 cm dengan cahaya terang lalu pindai ulang.';
+                continue;
+            }
 
             $herbal = $this->upsertGlobalHerbal($plantData);
             if (!$herbal || isset($seenSlugsInFrame[$herbal->slug])) {
@@ -618,6 +621,10 @@ class HerbalController extends Controller
         if (!$herbal && !$isDistinctCultivar && $canonicalScientific !== '' && !str_ends_with(strtolower($canonicalScientific), ' hybrid')) {
             $sciParts = array_values(array_filter(explode(' ', $canonicalScientific)));
             if (count($sciParts) >= 2) {
+                $baseBinomial = strtolower($sciParts[0] . ' ' . $sciParts[1]);
+                $herbal = Herbal::whereRaw('LOWER(scientific_name) LIKE ?', [$baseBinomial . '%'])->first();
+            }
+            if (!$herbal && count($sciParts) >= 2) {
                 $herbal = Herbal::where('scientific_name', 'LIKE', "{$sciParts[0]}%{$sciParts[1]}%")->first();
             } else {
                 $herbal = Herbal::where('scientific_name', 'LIKE', "{$canonicalScientific}%")->first();

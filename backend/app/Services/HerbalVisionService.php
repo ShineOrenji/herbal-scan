@@ -46,7 +46,7 @@ class HerbalVisionService
             $hashSeed = $base64Image . '_' . $extraHashPart . '_' . $engineTag;
         }
         $normalizedHash = hash('sha256', $hashSeed);
-        $cacheKey = "herbal_vision_pool_v31_{$normalizedHash}";
+        $cacheKey = "herbal_vision_pool_v35_{$normalizedHash}";
         $cached = Cache::get($cacheKey);
         if (is_array($cached) && !empty($cached['detected_plants'])) {
             return $cached;
@@ -122,6 +122,17 @@ ATURAN UTAMA ANTI-BIAS & PEMBACAAN SEGALA JARAK KAMERA:
       - *Pepaya (Carica papaya)*: Walau masih bibit/kecil, daun pepaya sudah berlekuk menjari (3–7 cuping menjari dengan tulang daun utama memancar pucat dari pangkal tangkai panjang berongga). JANGAN pernah mengidentifikasi daun pepaya muda sebagai Ginseng Penyu/Ginseng Jawa (yang daunnya kecil utuh tanpa lekukan, tebal berdaging seperti sendok).
     - **Kumis Kucing (*Orthosiphon aristatus*) vs Sembung/Jaka Tua (*Blumea balsamifera*)**:
       - *Kumis Kucing*: Daun berhadapan bentuk belah ketupat/bulat telur dengan tepi bergerigi kasar pada separuh atas dan batang segi empat keunguan. JANGAN keliru dengan Jaka Tua/Sembung.
+
+    - **PRIORITAS FLORA NUSANTARA & ANTI-TERJEMAHAN ASING LITERAL**:
+      - Pengguna memindai tanaman di Indonesia / Asia Tenggara. Prioritaskan spesies flora tropis Nusantara & Asia Tenggara dibanding semak/pohon liar beriklim sedang Amerika Utara/Eropa (JANGAN pernah menerjemahkan nama Inggris asing secara literal seperti "Dogwood Sutra", "Water Jasmine", "Crattock", atau "Puero").
+      - **Tata Letak Daun Wajib (*Phyllotaxy Check*) — Pembeda Marga Sirih (*Piper*) vs Daun Berhadapan**:
+        - Seluruh marga *Piper* (**Sirih Hijau** *Piper betle*, **Sirih Merah** *Piper ornatum*, **Sirih Hutan / Kaduk** *Piper sarmentosum* / *Piper aduncum*) **WAJIB berdaun berseling (*alternate*)** dengan buku batang beruas membengkak. Jika daun tumbuh **berhadapan (*opposite*)** berpasangan kiri-kanan pada buku yang sama, **DILARANG keras** mengidentifikasi sebagai *Piper* / Sirih Hutan!
+      - **Rumput Israel / Ara Sungsang (*Asystasia gangetica*)**:
+        - Terna menjalar/tegak berbatang hijau segi empat, **daun tunggal berhadapan (*opposite*)** bentuk bulat telur-meruncing bertepi rata/berombak halus dengan bulu halus di tepi dan 4–5 pasang tulang daun menyirip melengkung. Identifikasi sebagai `"Rumput Israel (Ara Sungsang)"` (`scientific_name`: `"Asystasia gangetica"`, `local_name`: `"Rumput Israel, Ara Sungsang, Bayam Keremi"`, `is_toxic`: false). JANGAN salah identifikasi sebagai Sirih Hutan (*Piper*).
+      - **Senduduk / Harendong / Senggani (*Melastoma malabathricum* / *Clidemia hirta*)**:
+        - Perdu tropis Nusantara dengan ranting kecokelatan/kemerahan berbulu atau bersisik halus, **daun tunggal berhadapan (*opposite*)** dengan **3–5 tulang daun utama melengkung sejajar dari pangkal hingga ujung (*acrodromous*)**. Identifikasi sebagai `"Senduduk (Harendong)"` (`scientific_name`: `"Melastoma malabathricum"`, `local_name`: `"Senduduk, Harendong, Senggani, Kluruk"`, `is_toxic`: false). JANGAN terkecoh kandidat *Cornus sericea* / *Cornus amomum* ("Dogwood Sutra") dari Pl@ntNet.
+      - **Binahong (*Anredera cordifolia*)**:
+        - Tanaman merambat berdaun bentuk hati (*cordate*) tebal berdaging agak mengilap, batang kemerahan/hijau merambat. WAJIB gunakan nama kanonik `"Binahong"` (`scientific_name`: `"Anredera cordifolia"`, `local_name`: `"Binahong, Gondola"`, `is_toxic`: false) — JANGAN tambahkan kata "Hijau" menjadi "Binahong Hijau".
     - **Harendong / Senggani (*Melastoma malabathricum* / *Clidemia hirta*) vs Buntut Tikus**:
       - *Harendong/Senggani*: Daun tunggal berhadapan dengan 3–5 tulang daun melengkung sejajar dari pangkal hingga ujung (*acrodromous*) dan ranting kemerahan berbulu halus.
     - **Saeng Simbar / Seng Simbur (*Serissa japonica*) vs Hokianti (*Ehretia microphylla*) vs Sidaguri (*Sida rhombifolia*)**:
@@ -422,7 +433,7 @@ PROMPT;
                     $candidates = array_values(array_filter($candidates, function ($c) {
     $s = strtolower((string) ($c['scientific_name'] ?? ''));
     $sc = (float) ($c['score_percent'] ?? 0);
-    if ((str_contains($s, 'ocotea foetens') || str_contains($s, 'coussapoa')) && $sc < 65) {
+    if ((str_contains($s, 'ocotea foetens') || str_contains($s, 'coussapoa') || str_contains($s, 'cornus sericea') || str_contains($s, 'cornus amomum') || str_contains($s, 'cornus sanguinea')) && $sc < 80) {
         return false;
     }
     return true;
@@ -839,6 +850,42 @@ return $candidates;
             $plant['is_toxic'] = true;
             $plant['common_name_id'] = 'Aglonema Merah / Pink (Beracun)';
             $plant['local_name'] = 'Aglonema Pink, Aglonema Merah, Sri Rejeki Merah, Chinese Evergreen';
+            return;
+        }
+
+        if (str_contains($sciLower, 'anredera cordifolia')) {
+            $plant['is_toxic'] = false;
+            $plant['common_name_id'] = 'Binahong';
+            $plant['scientific_name'] = 'Anredera cordifolia';
+            if ($plant['local_name'] === '' || stripos($plant['local_name'], 'binahong') === false) {
+                $plant['local_name'] = 'Binahong, Gondola';
+            }
+            return;
+        }
+
+        if (str_starts_with($sciLower, 'piper betle')) {
+            $plant['is_toxic'] = false;
+            $plant['common_name_id'] = 'Sirih Hijau';
+            $plant['scientific_name'] = 'Piper betle';
+            if ($plant['local_name'] === '' || stripos($plant['local_name'], 'sirih') === false) {
+                $plant['local_name'] = 'Sirih, Sirih Hijau, Suruh, Daun Sirih';
+            }
+            return;
+        }
+
+        if (str_starts_with($sciLower, 'melastoma malabathricum') || str_starts_with($sciLower, 'melastoma affine')) {
+            $plant['is_toxic'] = false;
+            $plant['common_name_id'] = 'Senduduk (Harendong)';
+            $plant['scientific_name'] = 'Melastoma malabathricum';
+            $plant['local_name'] = 'Senduduk, Harendong, Senggani, Kluruk';
+            return;
+        }
+
+        if (str_starts_with($sciLower, 'asystasia gangetica')) {
+            $plant['is_toxic'] = false;
+            $plant['common_name_id'] = 'Rumput Israel (Ara Sungsang)';
+            $plant['scientific_name'] = 'Asystasia gangetica';
+            $plant['local_name'] = 'Rumput Israel, Ara Sungsang, Bayam Keremi';
             return;
         }
 

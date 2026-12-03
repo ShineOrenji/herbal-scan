@@ -59,18 +59,28 @@ function buildTargetUrls(baseUrl: string): string[] {
   return [`${clean}/api/v1/predict`, `${clean}/api/identify`];
 }
 
-function sanitizeServerMessage(raw?: string, targetBaseUrl?: string): string {
+function sanitizeServerMessage(raw?: string, _targetBaseUrl?: string): string {
   if (!raw) {
-    return 'Gagal memproses gambar pada server. Periksa koneksi internet Anda lalu coba lagi.';
+    return 'Tidak ada koneksi internet. Nyalakan data seluler atau Wi-Fi Anda lalu coba lagi.';
   }
   const lower = raw.toLowerCase();
   if (
     lower.includes('network request failed') ||
     lower.includes('network error') ||
-    lower.includes('failed to fetch')
+    lower.includes('failed to fetch') ||
+    lower.includes('internet') ||
+    lower.includes('offline') ||
+    lower.includes('econnrefused') ||
+    lower.includes('enotfound') ||
+    lower.includes('etimedout') ||
+    lower.includes('laravel') ||
+    lower.includes('--host') ||
+    lower.includes('api/v1')
   ) {
-    const hostInfo = targetBaseUrl ? ` (${targetBaseUrl})` : '';
-    return `Tidak dapat menjangkau server Laravel${hostInfo}. Pastikan server berjalan dengan --host=0.0.0.0 dan HP berada di Wi-Fi yang sama.`;
+    return 'Tidak ada koneksi internet. Nyalakan data seluler atau Wi-Fi Anda lalu coba lagi.';
+  }
+  if (lower.includes('timeout')) {
+    return 'Koneksi internet terlalu lambat. Pastikan sinyal stabil lalu coba pindai ulang.';
   }
   return raw;
 }

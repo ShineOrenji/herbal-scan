@@ -53,6 +53,19 @@ class PopulateHerbalsCommand extends Command
             ->flip()
             ->all();
 
+        $seenBinomials = Herbal::pluck('scientific_name')
+            ->map(fn ($s) => strtolower($this->extractBinomial((string) $s)))
+            ->filter()
+            ->flip()
+            ->all();
+
+        $seenImageUrls = Herbal::whereNotNull('image_url')
+            ->pluck('image_url')
+            ->map(fn ($u) => trim((string) $u))
+            ->filter()
+            ->flip()
+            ->all();
+
         $seenSlugs = Herbal::pluck('slug')
             ->map(fn ($s) => strtolower(trim((string) $s)))
             ->flip()
@@ -88,14 +101,21 @@ class PopulateHerbalsCommand extends Command
 
             $safeList = ['amaranthus tricolor','amaranthus dubius','moringa oleifera','tamarindus indica','curcuma mangga','zingiber officinale','boesenbergia rotunda','alpinia purpurata','piper betle','peperomia pellucida','alternanthera sissoo','tagetes erecta','cosmos caudatus'];
             if (!empty($item['is_toxic']) && in_array(strtolower($this->extractBinomial($item['scientific_name'])), $safeList, true)) { continue; }
-            if (isset($seenTaxa[$taxonKey]) || isset($seenSlugs[$slug]) || isset($seenNames[$nameKey])) {
+            $binKey = strtolower($this->extractBinomial($item['scientific_name']));
+            if (isset($seenTaxa[$taxonKey]) || ($binKey !== '' && isset($seenBinomials[$binKey])) || isset($seenSlugs[$slug]) || isset($seenNames[$nameKey])) {
                 $seenTaxa[$taxonKey] = true;
+                if ($binKey !== '') {
+                    $seenBinomials[$binKey] = true;
+                }
                 $seenSlugs[$slug] = true;
                 $seenNames[$nameKey] = true;
                 continue;
             }
 
             $seenTaxa[$taxonKey] = true;
+            if ($binKey !== '') {
+                $seenBinomials[$binKey] = true;
+            }
             $seenSlugs[$slug] = true;
             $seenNames[$nameKey] = true;
 
@@ -114,6 +134,13 @@ class PopulateHerbalsCommand extends Command
             if ($photoUrl === null && !$allowNoPhoto) {
                 $this->warn("  -> Dilewati (foto belum tersedia di iNaturalist untuk {$item['name']}).");
                 continue;
+            }
+            if ($photoUrl !== null && isset($seenImageUrls[$photoUrl])) {
+                $this->warn("  -> Dilewati (foto iNaturalist duplikat untuk {$item['name']}).");
+                continue;
+            }
+            if ($photoUrl !== null) {
+                $seenImageUrls[$photoUrl] = true;
             }
 
             $profile = $this->generateBotanicalProfile(
