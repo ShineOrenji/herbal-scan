@@ -39,46 +39,51 @@ class BotanicalImageService
         return $parts[0] ?? '';
     }
 
-    public function fetchReferencePhoto(string $scientificName, string $commonNameId = ''): ?string
+    /**
+     * Daftar takson pencarian berurutan (termasuk resolusi kultivar/hybrid ke spesies asli).
+     *
+     * @return array<int, string>
+     */
+    private function buildCandidateQueries(string $scientificName, string $commonNameId = ''): array
     {
         $fullQuery = $this->normalizeTaxonQuery($scientificName);
         $binomial = $this->extractBinomialOnly($scientificName);
+        $lowerSci = strtolower(trim($scientificName));
+        $lowerCommon = strtolower(trim($commonNameId));
 
-        if ($binomial === '' || !str_contains($binomial, ' ')) {
-            return null;
+        $queries = [];
+
+        if (str_contains($lowerSci, 'aglaonema') && (str_contains($lowerCommon, 'merah') || str_contains($lowerCommon, 'pink') || str_contains($lowerSci, 'hybrid'))) {
+            $queries[] = 'Aglaonema rotundum';
+            $queries[] = 'Aglaonema costatum';
+            $queries[] = 'Aglaonema commutatum';
         }
 
-        // 1. iNaturalist Research-Grade (prioritaskan takson spesifik seperti subspesies/varietas)
-        if ($fullQuery !== $binomial) {
-            $subspPhoto = $this->fetchFromINaturalist($fullQuery, true);
-            if ($subspPhoto !== null) {
-                return $subspPhoto;
-            }
+        if ($fullQuery !== '' && !preg_match('/\b(hybrid|sp|spp)\b/i', $fullQuery)) {
+            $queries[] = $fullQuery;
+        }
+        if ($binomial !== '' && !preg_match('/\b(hybrid|sp|spp)\b/i', $binomial)) {
+            $queries[] = $binomial;
         }
 
-        $speciesPhoto = $this->fetchFromINaturalist($binomial, false);
-        if ($speciesPhoto !== null) {
-            return $speciesPhoto;
+        // Jika nama ilmiah berupa "Genus hybrid" atau "Genus sp.", gunakan nama Genus
+        $parts = array_values(array_filter(preg_split('/\s+/', $fullQuery)));
+        if (!empty($parts[0]) && (count($parts) === 1 || preg_match('/^(hybrid|sp|spp)$/i', $parts[1] ?? ''))) {
+            $queries[] = ucfirst(strtolower($parts[0]));
         }
 
-        // 2. GBIF (Global Biodiversity Information Facility) Specimen & Observation Media
-        $gbifSubsp = $fullQuery !== $binomial ? $this->fetchFromGbif($fullQuery) : null;
-        if ($gbifSubsp !== null) {
-            return $gbifSubsp;
-        }
+        return array_values(array_unique(array_filter($queries)));
+    }
 
-        return $this->fetchFromGbif($binomial);
+    public function fetchReferencePhoto(string $scientificName, string $commonNameId = ''): ?string
+    {
+        $photos = $this->fetchReferencePhotos($scientificName, $commonNameId, 1);
+        return $photos[0] ?? null;
     }
 
     /**
-     * Ambil foto referensi secara paralel dari iNaturalist Research-Grade.
-     *
-     * @param array<int, array{scientific_name: string, name: string}> $itemsMap
-     * @return array<int, string>
-     */
-
-    /**
-     * Ambil maksimal 3 foto referensi (foto takson utama + foto observasi research-grade iNaturalist).
+     * Ambil wajib hingga 3 foto referensi asli dari gabungan iNaturalist Taxa,
+     * iNaturalist Research-Grade Observations, dan GBIF Media.
      *
      * @return array<int, string>
      */
@@ -86,52 +91,54 @@ class BotanicalImageService
     {
         $limit = max(1, min(3, $limit));
         $photos = [];
+        $queries = $this->buildCandidateQueries($scientificName, $commonNameId);
 
-        $primary = $this->fetchReferencePhoto($scientificName, $commonNameId);
-        if ($primary !== null && str_starts_with($primary, 'https://')) {
-            $photos[] = $primary;
+        if (empty($queries)) {
+            return [];
         }
 
-        $binomial = $this->extractBinomialOnly($scientificName);
-        if ($binomial === '' || !str_contains($binomial, ' ') || count($photos) >= $limit) {
-            return array_slice($photos, 0, $limit);
+        // 1. Foto utama takson dari iNaturalist
+        foreach ($queries as $q) {
+            $isGenusOnly = !str_contains($q, ' ');
+            $primary = $this->fetchFromINaturalist($q, str_word_count($q) >= 3, $isGenusOnly);
+            if ($primary !== null && str_starts_with($primary, 'https://') && !in_array($primary, $photos, true)) {
+                $photos[] = $primary;
+                if (count($photos) >= $limit) {
+                    return array_slice($photos, 0, $limit);
+                }
+            }
         }
 
-        try {
-            $response = Http::timeout(5)
-                ->withHeaders([
-                    'Accept' => 'application/json',
-                    'User-Agent' => 'HerbalScan-BotanicalApp/1.0',
-                ])
-                ->get('https://api.inaturalist.org/v1/observations', [
-                    'taxon_name' => $binomial,
-                    'quality_grade' => 'research',
-                    'photos' => 'true',
-                    'per_page' => 10,
-                    'order_by' => 'votes',
-                ]);
-
-            if ($response->successful()) {
-                foreach ($response->json('results', []) as $obs) {
-                    $obsTaxon = strtolower($this->extractBinomialOnly((string) ($obs['taxon']['name'] ?? '')));
-                    if ($obsTaxon !== '' && $obsTaxon !== strtolower($binomial)) {
-                        continue;
-                    }
-                    $rawUrl = (string) ($obs['photos'][0]['url'] ?? '');
-                    if ($rawUrl === '') {
-                        continue;
-                    }
-                    $mediumUrl = preg_replace('/\/(square|thumb|small|large|original)\.(jpe?g|png|webp)(\?.*)?$/i', '/medium.$2$3', $rawUrl);
-                    if (str_starts_with($mediumUrl, 'https://') && !in_array($mediumUrl, $photos, true)) {
-                        $photos[] = $mediumUrl;
-                        if (count($photos) >= $limit) {
-                            break;
-                        }
+        // 2. Foto observasi Research-Grade dari iNaturalist
+        foreach ($queries as $q) {
+            if (count($photos) >= $limit) {
+                break;
+            }
+            $obsPhotos = $this->fetchObservationsFromINaturalist($q, $limit - count($photos));
+            foreach ($obsPhotos as $url) {
+                if (!in_array($url, $photos, true)) {
+                    $photos[] = $url;
+                    if (count($photos) >= $limit) {
+                        break 2;
                     }
                 }
             }
-        } catch (\Throwable $e) {
-            Log::info('Multi-foto iNaturalist dilewati: ' . $e->getMessage());
+        }
+
+        // 3. Fallback & pelengkap hingga 3 foto dari GBIF Global Biodiversity
+        foreach ($queries as $q) {
+            if (count($photos) >= $limit) {
+                break;
+            }
+            $gbifPhotos = $this->fetchMultipleFromGbif($q, $limit - count($photos));
+            foreach ($gbifPhotos as $url) {
+                if (!in_array($url, $photos, true)) {
+                    $photos[] = $url;
+                    if (count($photos) >= $limit) {
+                        break 2;
+                    }
+                }
+            }
         }
 
         return array_slice(array_values(array_unique($photos)), 0, $limit);
@@ -146,9 +153,12 @@ class BotanicalImageService
         $slice = array_slice($itemsMap, 0, 12, true);
         $queryMap = [];
         foreach ($slice as $id => $meta) {
-            $sci = $this->normalizeTaxonQuery((string) ($meta['scientific_name'] ?? ''));
-            if ($sci !== '' && str_contains($sci, ' ')) {
-                $queryMap[$id] = $sci;
+            $cands = $this->buildCandidateQueries(
+                (string) ($meta['scientific_name'] ?? ''),
+                (string) ($meta['name'] ?? '')
+            );
+            if (!empty($cands[0])) {
+                $queryMap[$id] = $cands[0];
             }
         }
 
@@ -169,7 +179,7 @@ class BotanicalImageService
                         ])
                         ->get('https://api.inaturalist.org/v1/taxa', [
                             'q' => $taxonQuery,
-                            'rank' => 'subspecies,variety,form,species',
+                            'rank' => 'genus,subspecies,variety,form,species',
                             'per_page' => 8,
                         ]);
                 }
@@ -178,7 +188,7 @@ class BotanicalImageService
             foreach ($queryMap as $id => $taxonQuery) {
                 $resp = $responses[(string) $id] ?? null;
                 if ($resp && method_exists($resp, 'successful') && $resp->successful()) {
-                    $photo = $this->extractExactINatPhoto($resp->json('results', []), $taxonQuery);
+                    $photo = $this->extractExactINatPhoto($resp->json('results', []), $taxonQuery, !str_contains($taxonQuery, ' '));
                     if ($photo !== null) {
                         $resolved[$id] = $photo;
                     }
@@ -191,33 +201,95 @@ class BotanicalImageService
         return $resolved;
     }
 
-    private function fetchFromINaturalist(string $taxonQuery, bool $preferInfraspecies): ?string
+    private function fetchFromINaturalist(string $taxonQuery, bool $preferInfraspecies, bool $allowGenus = false): ?string
     {
         try {
-            $params = [
-                'q' => $taxonQuery,
-                'rank' => $preferInfraspecies ? 'subspecies,variety,form' : 'species,subspecies,variety',
-                'per_page' => 8,
-            ];
+            $rank = $allowGenus
+                ? 'genus,species'
+                : ($preferInfraspecies ? 'subspecies,variety,form' : 'species,subspecies,variety');
 
-            $response = Http::timeout(4)
+            $response = Http::timeout(5)
                 ->withHeaders([
                     'Accept' => 'application/json',
                     'User-Agent' => 'HerbalScan-BotanicalApp/1.0',
                 ])
-                ->get('https://api.inaturalist.org/v1/taxa', $params);
+                ->get('https://api.inaturalist.org/v1/taxa', [
+                    'q' => $taxonQuery,
+                    'rank' => $rank,
+                    'per_page' => 8,
+                ]);
 
             if (!$response->successful()) {
                 return null;
             }
 
-            return $this->extractExactINatPhoto($response->json('results', []), $taxonQuery);
+            return $this->extractExactINatPhoto($response->json('results', []), $taxonQuery, $allowGenus);
         } catch (\Throwable) {
             return null;
         }
     }
 
-    private function extractExactINatPhoto(array $results, string $targetQuery): ?string
+    private function fetchObservationsFromINaturalist(string $taxonQuery, int $needed): array
+    {
+        $found = [];
+        try {
+            $response = Http::timeout(6)
+                ->withHeaders([
+                    'Accept' => 'application/json',
+                    'User-Agent' => 'HerbalScan-BotanicalApp/1.0',
+                ])
+                ->get('https://api.inaturalist.org/v1/observations', [
+                    'taxon_name' => $taxonQuery,
+                    'quality_grade' => 'research',
+                    'photos' => 'true',
+                    'per_page' => 12,
+                    'order_by' => 'votes',
+                ]);
+
+            if (!$response->successful()) {
+                return [];
+            }
+
+            $targetLower = strtolower($taxonQuery);
+            $isGenusOnly = !str_contains($targetLower, ' ');
+
+            foreach ($response->json('results', []) as $obs) {
+                $obsName = strtolower($this->normalizeTaxonQuery((string) ($obs['taxon']['name'] ?? '')));
+                if ($obsName !== '') {
+                    if ($isGenusOnly) {
+                        if (!str_starts_with($obsName, $targetLower)) {
+                            continue;
+                        }
+                    } else {
+                        $obsBin = strtolower($this->extractBinomialOnly($obsName));
+                        $targetBin = strtolower($this->extractBinomialOnly($targetLower));
+                        if ($obsBin !== $targetBin) {
+                            continue;
+                        }
+                    }
+                }
+
+                $rawUrl = (string) ($obs['photos'][0]['url'] ?? '');
+                if ($rawUrl === '') {
+                    continue;
+                }
+
+                $mediumUrl = preg_replace('/\/(square|thumb|small|large|original)\.(jpe?g|png|webp)(\?.*)?$/i', '/medium.$2$3', $rawUrl);
+                if (str_starts_with($mediumUrl, 'https://') && !in_array($mediumUrl, $found, true)) {
+                    $found[] = $mediumUrl;
+                    if (count($found) >= $needed) {
+                        break;
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            Log::info('Multi-foto observasi iNaturalist dilewati: ' . $e->getMessage());
+        }
+
+        return $found;
+    }
+
+    private function extractExactINatPhoto(array $results, string $targetQuery, bool $allowGenus = false): ?string
     {
         $targetCanonical = strtolower($this->normalizeTaxonQuery($targetQuery));
 
@@ -225,7 +297,10 @@ class BotanicalImageService
             $rawName = (string) ($taxon['name'] ?? '');
             $taxonCanonical = strtolower($this->normalizeTaxonQuery($rawName));
 
-            if ($taxonCanonical !== $targetCanonical) {
+            $matched = ($taxonCanonical === $targetCanonical)
+                || ($allowGenus && str_starts_with($taxonCanonical, $targetCanonical));
+
+            if (!$matched) {
                 continue;
             }
 
@@ -243,10 +318,11 @@ class BotanicalImageService
         return null;
     }
 
-    private function fetchFromGbif(string $taxonName): ?string
+    private function fetchMultipleFromGbif(string $taxonName, int $needed): array
     {
+        $found = [];
         try {
-            $response = Http::timeout(4)
+            $response = Http::timeout(6)
                 ->withHeaders([
                     'Accept' => 'application/json',
                     'User-Agent' => 'HerbalScan-BotanicalApp/1.0',
@@ -255,11 +331,11 @@ class BotanicalImageService
                     'scientificName' => $taxonName,
                     'mediaType' => 'StillImage',
                     'basisOfRecord' => 'HUMAN_OBSERVATION',
-                    'limit' => 6,
+                    'limit' => 12,
                 ]);
 
             if (!$response->successful()) {
-                return null;
+                return [];
             }
 
             foreach ($response->json('results', []) as $occurrence) {
@@ -269,16 +345,21 @@ class BotanicalImageService
                     if (
                         ($media['type'] ?? '') === 'StillImage' &&
                         str_starts_with($url, 'https://') &&
+                        !in_array($url, $found, true) &&
                         ($format === '' || str_contains($format, 'jpeg') || str_contains($format, 'jpg') || str_contains($format, 'png') || str_contains($format, 'webp'))
                     ) {
-                        return $url;
+                        $found[] = $url;
+                        if (count($found) >= $needed) {
+                            return $found;
+                        }
+                        break;
                     }
                 }
             }
         } catch (\Throwable) {
-            return null;
+            return $found;
         }
 
-        return null;
+        return $found;
     }
 }

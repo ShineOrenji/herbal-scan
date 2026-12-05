@@ -139,14 +139,12 @@ class HerbalController extends Controller
 
         $enrichCacheKey = 'herbal_enriched_' . $herbal->slug;
         $canEnrichRemote = !\Illuminate\Support\Facades\Cache::has($enrichCacheKey);
-        if ($canEnrichRemote) {
-            \Illuminate\Support\Facades\Cache::put($enrichCacheKey, true, 86400);
-        }
+
 
         $hasRefCols = Schema::hasColumn('herbals', 'reference_images');
         $existingRefList = $hasRefCols ? (array) ($herbal->reference_images ?? []) : [];
         $needsPhoto = empty($herbal->image_url) || str_contains(strtolower((string) $herbal->image_url), 'wikimedia.org');
-        $needsMultiRef = $hasRefCols && count($existingRefList) < 2;
+        $needsMultiRef = $hasRefCols && count($existingRefList) < 3;
 
         if ($canEnrichRemote && ($needsPhoto || $needsMultiRef) && !empty($herbal->scientific_name)) {
             try {
@@ -166,6 +164,9 @@ class HerbalController extends Controller
                     }
                     if (!empty($updates)) {
                         Model::unguarded(fn () => $herbal->update($updates));
+                    }
+                    if (count($refPhotos) >= 3) {
+                        \Illuminate\Support\Facades\Cache::put($enrichCacheKey, true, 86400);
                     }
                 }
             } catch (\Throwable $e) {
@@ -684,14 +685,32 @@ class HerbalController extends Controller
             });
         }
 
-        if ($herbal && empty($herbal->image_url) && !empty($herbal->scientific_name)) {
-            try {
-                $refPhoto = $this->botanicalImageService->fetchReferencePhoto($herbal->scientific_name, $herbal->name);
-                if ($refPhoto) {
-                    Model::unguarded(fn () => $herbal->update(['image_url' => $refPhoto]));
-                    $herbal->image_url = $refPhoto;
-                }
-            } catch (\Throwable) {}
+        if ($herbal && !empty($herbal->scientific_name)) {
+            $hasRefCols = Schema::hasColumn('herbals', 'reference_images');
+            $curRefs = $hasRefCols ? array_values(array_filter((array) ($herbal->reference_images ?? []))) : [];
+            if (empty($curRefs) && !empty($herbal->image_url)) {
+                $curRefs = [$herbal->image_url];
+            }
+            if (empty($herbal->image_url) || ($hasRefCols && count($curRefs) < 3)) {
+                try {
+                    $refPhotos = $this->botanicalImageService->fetchReferencePhotos($herbal->scientific_name, $herbal->name, 3);
+                    if (!empty($refPhotos)) {
+                        $mergedRefs = array_slice(array_values(array_unique(array_merge($curRefs, $refPhotos))), 0, 3);
+                        $photoUpdates = [];
+                        if (empty($herbal->image_url)) {
+                            $photoUpdates['image_url'] = $mergedRefs[0];
+                            $herbal->image_url = $mergedRefs[0];
+                        }
+                        if ($hasRefCols) {
+                            $photoUpdates['reference_images'] = $mergedRefs;
+                            $herbal->reference_images = $mergedRefs;
+                        }
+                        if (!empty($photoUpdates)) {
+                            Model::unguarded(fn () => $herbal->update($photoUpdates));
+                        }
+                    }
+                } catch (Throwable) {}
+            }
         }
 
         return $herbal;
