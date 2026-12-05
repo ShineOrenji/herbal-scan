@@ -46,7 +46,7 @@ class HerbalVisionService
             $hashSeed = $base64Image . '_' . $extraHashPart . '_' . $engineTag;
         }
         $normalizedHash = hash('sha256', $hashSeed);
-        $cacheKey = "herbal_vision_pool_v35_{$normalizedHash}";
+        $cacheKey = "herbal_vision_pool_v40_{$normalizedHash}";
         $cached = Cache::get($cacheKey);
         if (is_array($cached) && !empty($cached['detected_plants'])) {
             return $cached;
@@ -67,9 +67,13 @@ class HerbalVisionService
                 $lines[] = "{$rank}. {$cand['scientific_name']} (Skor PlantNet: {$cand['score_percent']}%{$familyStr}{$commonStr})";
             }
 
-            $plantNetHint = "HASIL ANALISIS MORFOLOGI BOTANI PLANTNET (5 KANDIDAT UNTUK TANAMAN PALING DOMINAN):\n"
+            $plantNetHint = "PETUNJUK REFERENSI TAKSONOMI PLANTNET (UNTUK SPESIMEN UTAMA / MASING-MASING FOTO):\n"
                 . implode("\n", $lines) . "\n\n"
-                . "INSTRUKSI HIBRIDA PL@NTNET & MORFOLOGI VISUAL: Jika skor kandidat teratas Pl@ntNet >= 35% dan bentuk daunnya cocok dengan foto, gunakan spesies Pl@ntNet tersebut sebagai acuan utama. Namun jika skor Pl@ntNet rendah (< 35%)—misalnya pada tanaman tropis/bonsai Indonesia seperti Loa (Ficus racemosa), Sancang, atau foto kamera ponsel yang agak buram/tanpa bunga—gunakan analisis morfologi visual botani Anda sendiri untuk menentukan spesies paling akurat. ABAIKAN kandidat Pl@ntNet jika skornya < 30% dan tentukan spesies dari analisis morfologi visual Anda dengan is_confident_species: true dan confidence 65-85. Gunakan nama Indonesia umum (jangan istilah asing seperti Puero). Tolak (is_plant: false) HANYA jika foto bukan tumbuhan atau makanan matang.\n\n";
+                . "ATURAN WAJIB HIBRIDA GLOBAL:\n"
+                . "1. Pl@ntNet hanya menganalisis satu objek dominan per foto. Jika dalam 1 bingkai terdapat LEBIH DARI 1 SPESIES TUMBUHAN berbeda (misalnya Bayam Liar, Bayam Duri, dan Jelantir tumbuh berdampingan), WAJIB deteksi SEMUA spesies berbeda tersebut dalam array detected_plants lengkap dengan box_2d masing-masing—JANGAN pernah menyusutkannya menjadi 1 spesies hanya karena Pl@ntNet cuma memberi 1 kandidat!\n"
+                . "2. Jika pengguna mengunggah 2–3 foto: periksa apakah foto-foto tersebut adalah sudut berbeda dari 1 tanaman yang sama ATAU beberapa spesies berbeda (misalnya 2 jenis pakis/tanaman berbeda). Jika berbeda spesies, keluarkan SEMUANYA sebagai objek terpisah di detected_plants.\n"
+                . "3. Gunakan kandidat Pl@ntNet sebagai referensi HANYA jika skornya >= 45% dan morfologi daun/batang cocok. Abaikan kandidat Pl@ntNet beriklim dingin/asing (seperti Polypodium cambricum, Cornus sericea, Ocotea foetens, Coussapoa) jika foto diambil di lingkungan tropis, lalu tentukan spesies sebenarnya berdasarkan morfologi visual.\n"
+                . "4. DILARANG KERAS menulis nama Latin mentah di kolom common_name_id. Wajib pakai nama populer Bahasa Indonesia.\n\n";
         }
 
         $knownHint = "ATURAN KEMURNIAN TAKSONOMI: Identifikasi spesies tumbuhan yang SEBENARNYA berdasarkan morfologi botani murni. JANGAN PERNAH memaksakan spesies baru menjadi spesies lain hanya karena kemiripan kata pada nama lokal (Bayam Brazil BUKAN Bayam Hijau; Tahi Kotok BUKAN Kenikir).\n\n";
@@ -77,7 +81,7 @@ class HerbalVisionService
         $prompt = <<<PROMPT
 Anda adalah ahli taksonomi botani global, agronomi, dan etnofarmakologi. Tugas Anda mengidentifikasi spesies tumbuhan apa pun di dunia (tanaman herbal, tanaman buah, sayuran, tanaman hias, bonsai, maupun tumbuhan liar) secara presisi tinggi dalam kondisi dan sudut kamera apa pun. Kembalikan HANYA JSON valid.
 
-{$plantNetHint}{$knownHint}ANALISIS MULTI-SUDUT (JIKA ADA >1 FOTO): Jika pengguna mengirimkan 2–3 foto dari spesimen yang sama (Foto 1: Daun/Utama, Foto 2: Batang/Ranting, Foto 3: Bunga/Buah), gabungkan seluruh ciri morfologi dari semua sudut tersebut (bulu halus batang, getah, susunan tangkai, bunga/buah) untuk mengunci satu spesies paling akurat.
+{$plantNetHint}{$knownHint}ANALISIS MULTI-FOTO (JIKA ADA 2–3 FOTO): Periksa seluruh foto yang diunggah. Jika semua foto menampilkan bagian berbeda dari 1 spesies yang sama (daun, batang, bunga/buah), gabungkan cirinya untuk mengunci 1 spesies paling presisi. Namun jika foto-foto tersebut menampilkan 2–3 spesies tumbuhan yang berbeda (misalnya Foto 1 Pakis Kaki Kelinci dan Foto 2 Paku Wangi), identifikasi SEMUA spesies berbeda tersebut sebagai objek terpisah dalam array detected_plants!
 
 ATURAN PENAMAAN INDONESIA: Kolom common_name_id WAJIB memakai nama populer Bahasa Indonesia yang dikenal luas (contoh: Loa, Anggur, Sirih, Sambiloto). DILARANG memakai nama Inggris/asing (seperti Crattock, Cluster fig, Puero) atau nama Latin di common_name_id.
 
@@ -156,6 +160,16 @@ ATURAN UTAMA ANTI-BIAS & PEMBACAAN SEGALA JARAK KAMERA:
   - *Alternanthera sissoo* (Bayam Brazil): Daun bulat-oval berkerut/bergelombang khas, hijau tua mengilap -> `common_name_id`: `"Bayam Brazil"`, `scientific_name`: `"Alternanthera sissoo"`, `local_name`: `"Bayam Brazil, Sissoo Spinach"`, `is_toxic`: false (BUKAN Bayam Hijau atau Binahong).
   - *Tagetes erecta* (Tahi Kotok / Gumitir): Daun menyirip berbau menyengat tajam khas, bunga bonggol besar kuning/jingga -> `common_name_id`: `"Tahi Kotok"`, `scientific_name`: `"Tagetes erecta"`, `local_name`: `"Tahi Kotok, Gumitir, Marigold"`, `is_toxic`: false (BUKAN Kenikir).
   - *Cosmos caudatus* (Kenikir): Daun menyirip ganda halus beraroma segar lalapan, bunga kecil 8 kelopak merah muda -> `common_name_id`: `"Kenikir"`, `scientific_name`: `"Cosmos caudatus"`, `local_name`: `"Kenikir, Ulam Raja"`, `is_toxic`: false.
+
+    - **Gulma & Sayuran Liar Berdampingan (Multi-Deteksi dalam 1 Frame)**:
+      - *Bayam Duri (Amaranthus spinosus)*: Memiliki **sepasang duri tajam di ketiak tangkai daun**, batang kemerahan/hijau tegak -> `common_name_id`: `"Bayam Duri"`, `is_toxic`: false.
+      - *Bayam Liar / Bayam Kremek (Amaranthus viridis / Amaranthus blitum)*: Daun bulat telur-belah ketupat berujung tumpul/agak berlekuk di puncak, **batang lunak TIDAK berduri** -> `common_name_id`: `"Bayam Liar"`, `is_toxic`: false.
+      - *Jelantir / Sintrong (Erigeron sumatrensis / Erigeron bonariensis / Conyza)*: Daun memanjang sempit berbulu kasar tersusun rapat di batang tegak dengan malai bunga kecil-kecil -> `common_name_id`: `"Jelantir"` (JANGAN tulis nama Latin `Erigeron bonariensis` di `common_name_id`), `is_toxic`: false.
+    - **Tumbuhan Paku / Pakis Hias & Herbal Tropis**:
+      - *Pakis Kaki Kelinci (Davallia solida / Davallia fejeensis)*: Memiliki **rimpang menjalar di permukaan media yang tertutup sisik/bulu halus kecokelatan mirip kaki kelinci** dengan daun menyirip ganda halus -> `common_name_id`: `"Pakis Kaki Kelinci"`, `is_toxic`: false.
+      - *Paku Wangi / Paku Cecerenean (Phymatosorus scolopendria / Microsorum scolopendria)*: Daun tebal mengilap **berlekuk menjari dalam (3–9 cuping lebar)** dengan titik spora (sorus) bulat besar terbenam di permukaan bawah daun, rimpang hijau-kecokelatan beraroma wangi -> `common_name_id`: `"Paku Wangi"`, `is_toxic`: false. (JANGAN identifikasi pakis tropis Indonesia sebagai pakis Eropa *Polypodium cambricum*).
+    - **KONSISTENSI TOKSISITAS WAJIB (ANTI-KONTRADIKSI)**:
+      - Sebelum mengeluarkan JSON, periksa ulang: jika spesies termasuk tumbuhan beracun (seperti *Cycas revoluta* Pakis Haji / Penawar Jambe, *Solanum diphyllum* / *Solanum pseudocapsicum* Terong-terongan Semak, *Datura*, *Brugmansia*, *Nerium*, *Cerbera*, *Ricinus*, *Jatropha*, *Abrus*, *Dieffenbachia*, *Aglaonema*, *Alocasia*, *Caladium*, *Monstera*, *Epipremnum*, *Euphorbia*, *Adenium*, *Allamanda*, *Catharanthus*, *Lantana*, *Gloriosa*) ATAU jika pada `description` / `safety_warning` tertulis bahwa tanaman beracun/toksik/mengandung alkaloid berbahaya/tidak boleh dikonsumsi, maka WAJIB set `"is_toxic": true` dan akhiri `common_name_id` dengan `" (Beracun)"`.
 5. **Tanaman Beracun (WAJIB `is_toxic`: true & akhiran `" (Beracun)"` pada `common_name_id`)**:
   - Berlaku untuk *Pakis Haji* (*Cycas revoluta*), *Kamboja Jepang* (*Adenium obesum*), *Pokeweed*, *Saga Rambat*, *Kecubung*, *Bunga Terompet*, *Jarak Pagar*, *Jarak Kepyar*, *Bintaro*, *Gadung*, *Patah Tulang*, *Tapak Dara*, *Tembelekan*, *Dieffenbachia*, *Oleander*.
 
@@ -253,7 +267,7 @@ PROMPT;
                         'version' => 1.1,
                     ])
                         ->connectTimeout(3)
-                        ->timeout(11)
+                        ->timeout(16)
                         ->withHeaders([
                             'Content-Type' => 'application/json',
                             'Expect' => '',
@@ -331,10 +345,29 @@ PROMPT;
 
         $sci = trim((string) $top['scientific_name']);
         $score = (int) round((float) ($top['score_percent'] ?? 0));
+        if ($score < 45) {
+            return null;
+        }
+
         $commonList = is_array($top['common_names'] ?? null) ? $top['common_names'] : [];
-        $commonName = !empty($commonList) ? trim((string) $commonList[0]) : $sci;
+        $pickedCommon = '';
+        foreach ($commonList as $candName) {
+            $cleanCand = trim((string) $candName);
+            if ($cleanCand !== '' && strcasecmp($cleanCand, $sci) !== 0 && !preg_match('/^[A-Z][a-z]+ [a-z-]+$/', $cleanCand)) {
+                $pickedCommon = $cleanCand;
+                break;
+            }
+        }
+
+        if ($pickedCommon === '') {
+            $pickedCommon = $this->mapGenusToIndonesianName($sci);
+        }
+        if ($pickedCommon === '') {
+            return null;
+        }
+
         $family = trim((string) ($top['family'] ?? 'Tidak tercatat'));
-        $localNames = !empty($commonList) ? implode(', ', array_slice($commonList, 0, 4)) : $commonName;
+        $localNames = !empty($commonList) ? implode(', ', array_slice($commonList, 0, 4)) : $pickedCommon;
 
         return [
             'is_plant' => true,
@@ -345,12 +378,12 @@ PROMPT;
                     'botanical_key_check' => [
                         'leaf_lobes_and_margin' => 'Terverifikasi melalui pencocokan morfologi Pl@ntNet.',
                         'venation_and_surface' => "Famili botani: {$family}.",
-                        'lookalike_differentiation' => 'Dicocokkan langsung dengan basis data taksonomi Pl@ntNet.',
+                        'lookalike_differentiation' => 'Dicocokkan dengan basis data taksonomi Pl@ntNet.',
                     ],
-                    'common_name_id' => $commonName,
+                    'common_name_id' => $pickedCommon,
                     'scientific_name' => $sci,
                     'local_name' => $localNames,
-                    'description' => "Spesimen teridentifikasi sebagai {$commonName} ({$sci}) dari famili {$family} melalui pencocokan taksonomi Pl@ntNet dengan tingkat kemiripan {$score}%.",
+                    'description' => "Spesimen teridentifikasi sebagai {$pickedCommon} ({$sci}) dari famili {$family} melalui pencocokan taksonomi botani dengan tingkat kemiripan {$score}%.",
                     'plant_parts_used' => 'Daun atau bagian tumbuhan sesuai literatur etnobotani',
                     'traditional_usage' => 'Gunakan hanya setelah memastikan kesesuaian spesies dan referensi pemanfaatan tradisional yang terverifikasi.',
                     'preparation_method' => 'Pastikan identitas spesies terkonfirmasi sebelum pengolahan; konsultasikan rujukan herbal resmi (BPOM/Kemenkes).',
@@ -369,6 +402,50 @@ PROMPT;
         ];
     }
 
+    private function mapGenusToIndonesianName(string $scientificName): string
+    {
+        $lower = strtolower(trim($scientificName));
+        $genusMap = [
+            'erigeron ' => 'Jelantir',
+            'conyza ' => 'Jelantir',
+            'amaranthus spinosus' => 'Bayam Duri',
+            'amaranthus ' => 'Bayam Liar',
+            'davallia ' => 'Pakis Kaki Kelinci',
+            'phymatosorus ' => 'Paku Wangi',
+            'microsorum ' => 'Paku Wangi',
+            'nephrolepis ' => 'Pakis Kelabang',
+            'adiantum ' => 'Suplir',
+            'asplenium ' => 'Pakis Sarang Burung',
+            'solanum diphyllum' => 'Terong-terongan Semak (Beracun)',
+            'solanum ' => 'Terong-terongan',
+            'cycas ' => 'Pakis Haji / Penawar Jambe (Beracun)',
+            'melastoma ' => 'Senduduk (Harendong)',
+            'asystasia ' => 'Rumput Israel (Ara Sungsang)',
+            'piper betle' => 'Sirih Hijau',
+            'piper ornatum' => 'Sirih Merah',
+            'peperomia ' => 'Sirih Bumi',
+            'ficus ' => 'Ara / Beringin',
+            'premna ' => 'Sancang (Buas-buas)',
+            'wrightia ' => 'Anting Putri',
+            'orthosiphon ' => 'Kumis Kucing',
+            'andrographis ' => 'Sambiloto',
+            'centella ' => 'Pegagan',
+            'phyllanthus ' => 'Meniran',
+            'coleus ' => 'Miana / Bangun-bangun',
+            'hibiscus ' => 'Kembang Sepatu / Rosella',
+            'ipomoea ' => 'Kangkung / Ubi Jalar',
+            'euphorbia ' => 'Patikan / Kastuba (Beracun)',
+            'datura ' => 'Kecubung (Beracun)',
+            'brugmansia ' => 'Terompet Malaikat (Beracun)',
+        ];
+        foreach ($genusMap as $prefix => $indo) {
+            if (str_starts_with($lower, $prefix)) {
+                return $indo;
+            }
+        }
+        return '';
+    }
+
     private function queryPlantNetCandidates(string $rawBytes, string $mimeType, array $plantNetKeys, array $extraOptimized = []): array
     {
         $totalKeys = count($plantNetKeys);
@@ -385,38 +462,55 @@ PROMPT;
                 $url = 'https://my-api.plantnet.org/v2/identify/all?api-key=' . urlencode($pnKey)
                     . '&no-reject=true&lang=id';
 
-                $pending = Http::withOptions([
-                    'force_ip_resolve' => 'v4',
-                ])
-                    ->connectTimeout(3)
-                    ->timeout(6)
-                    ->attach('images', $rawBytes, "specimen_1.{$ext}");
-
-                foreach ($extraOptimized as $eIdx => $extraItem) {
+                $imagesToQuery = [['bytes' => $rawBytes, 'ext' => $ext, 'label' => 'Foto 1']];
+                foreach (array_slice($extraOptimized, 0, 2) as $eIdx => $extraItem) {
                     $eExt = str_contains($extraItem['mime_type'], 'png') ? 'png' : 'jpg';
-                    $pending = $pending->attach('images', $extraItem['bytes'], 'specimen_' . ($eIdx + 2) . ".{$eExt}");
+                    $imagesToQuery[] = ['bytes' => $extraItem['bytes'], 'ext' => $eExt, 'label' => 'Foto ' . ($eIdx + 2)];
                 }
 
-                $response = $pending->post(
-                    $url,
-                    empty($extraOptimized) ? ['organs' => 'auto'] : []
-                );
+                $combinedResults = [];
+                $lastFailureStatus = null;
+                foreach ($imagesToQuery as $qItem) {
+                    $response = Http::withOptions([
+                        'force_ip_resolve' => 'v4',
+                    ])
+                        ->connectTimeout(3)
+                        ->timeout(5)
+                        ->attach('images', $qItem['bytes'], "specimen.{$qItem['ext']}")
+                        ->post($url, ['organs' => 'auto']);
 
-                if ($response->successful()) {
-                    $results = $response->json('results');
+                    if ($response->successful()) {
+                        $rows = $response->json('results');
+                        if (is_array($rows)) {
+                            foreach (array_slice($rows, 0, 3) as $row) {
+                                $row['_source_photo'] = $qItem['label'];
+                                $combinedResults[] = $row;
+                            }
+                        }
+                    } else {
+                        $lastFailureStatus = $response->status();
+                        break;
+                    }
+                }
+
+                if ($lastFailureStatus === null && !empty($combinedResults)) {
+                    usort($combinedResults, fn ($a, $b) => ((float) ($b['score'] ?? 0)) <=> ((float) ($a['score'] ?? 0)));
+                    $results = $combinedResults;
                     if (!is_array($results) || empty($results)) {
                         return [];
                     }
 
                     $candidates = [];
-                    foreach (array_slice($results, 0, 5) as $row) {
+                    $seenPnSci = [];
+                    foreach (array_slice($results, 0, 6) as $row) {
                         $sci = trim((string) data_get($row, 'species.scientificNameWithoutAuthor', ''));
                         if ($sci === '') {
                             $sci = trim((string) data_get($row, 'species.scientificName', ''));
                         }
-                        if ($sci === '') {
+                        if ($sci === '' || isset($seenPnSci[strtolower($sci)])) {
                             continue;
                         }
+                        $seenPnSci[strtolower($sci)] = true;
 
                         $score = (float) ($row['score'] ?? 0);
                         $commonNames = data_get($row, 'species.commonNames', []);
@@ -431,17 +525,19 @@ PROMPT;
                     }
 
                     $candidates = array_values(array_filter($candidates, function ($c) {
-    $s = strtolower((string) ($c['scientific_name'] ?? ''));
-    $sc = (float) ($c['score_percent'] ?? 0);
-    if ((str_contains($s, 'ocotea foetens') || str_contains($s, 'coussapoa') || str_contains($s, 'cornus sericea') || str_contains($s, 'cornus amomum') || str_contains($s, 'cornus sanguinea')) && $sc < 80) {
-        return false;
-    }
-    return true;
-}));
-return $candidates;
+                        $s = strtolower((string) ($c['scientific_name'] ?? ''));
+                        $sc = (float) ($c['score_percent'] ?? 0);
+                        if ((str_contains($s, 'ocotea foetens') || str_contains($s, 'coussapoa') || str_contains($s, 'cornus sericea') || str_contains($s, 'cornus amomum') || str_contains($s, 'polypodium cambricum')) && $sc < 85) {
+                            return false;
+                        }
+                        return true;
+                    }));
+                    return $candidates;
                 }
 
-                $status = $response->status();
+                $status = $lastFailureStatus ?? 503;
+
+                
                 Log::warning("PlantNet Pool [Key#" . ($keyIdx + 1) . "] gagal ({$status}): " . $response->body());
 
                 if (!in_array($status, [401, 403, 429, 500, 502, 503], true)) {
@@ -576,7 +672,7 @@ return $candidates;
             'gemini-2.5-flash-lite',
         ])));
 
-        return array_slice($merged, 0, 2);
+        return array_slice($merged, 0, 3);
     }
 
     private function prepareOptimizedImage(string $imagePath): array
@@ -763,6 +859,69 @@ return $candidates;
                     $plant['description'] = $desc . $altText;
                 }
             }
+
+            // GERBANG KONSISTENSI TOKSISITAS UNIVERSAL (Mencegah kontradiksi teks vs lencana)
+            $toxicGenera = [
+                'cycas ', 'solanum diphyllum', 'solanum pseudocapsicum', 'solanum dulcamara', 'solanum mammosum',
+                'datura ', 'brugmansia ', 'atropa ', 'nerium ', 'cascabela ', 'thevetia ', 'cerbera ',
+                'ricinus ', 'jatropha ', 'abrus ', 'dieffenbachia ', 'aglaonema ', 'alocasia ', 'caladium ',
+                'philodendron ', 'monstera ', 'epipremnum ', 'spathiphyllum ', 'anthurium ', 'adenium ',
+                'allamanda ', 'catharanthus ', 'lantana ', 'gloriosa ', 'digitalis ', 'aconitum ', 'conium ',
+                'phytolacca ', 'nicotiana ', 'strychnos ', 'antiaris ', 'excoecaria ', 'urtica ', 'laportea ',
+                'dioscorea hispida', 'crinum ', 'hippeastrum ', 'euphorbia tirucalli', 'euphorbia pulcherrima', 'euphorbia milii',
+            ];
+            $safeExclusions = [
+                'syzygium polyanthum', 'vitis ', 'amaranthus ', 'moringa ', 'tamarindus ', 'curcuma ',
+                'zingiber ', 'boesenbergia ', 'alpinia ', 'piper betle', 'piper ornatum', 'peperomia ',
+                'pandanus amaryllifolius', 'carica papaya', 'anredera cordifolia', 'davallia ', 'phymatosorus ',
+                'microsorum ', 'melastoma ', 'asystasia ', 'erigeron ', 'hibiscus sabdariffa', 'clitoria ternatea',
+            ];
+            $isSafeExcluded = false;
+            foreach ($safeExclusions as $safePfx) {
+                if (str_starts_with($sci, $safePfx)) {
+                    $isSafeExcluded = true;
+                    break;
+                }
+            }
+
+            $forceToxic = false;
+            if (!$isSafeExcluded) {
+                foreach ($toxicGenera as $toxPfx) {
+                    if (str_starts_with($sci, $toxPfx)) {
+                        $forceToxic = true;
+                        break;
+                    }
+                }
+                if (!$forceToxic) {
+                    $textBlob = strtolower(
+                        ($plant['description'] ?? '') . ' ' .
+                        ($plant['traditional_usage'] ?? '') . ' ' .
+                        ($plant['preparation_method'] ?? '') . ' ' .
+                        ($plant['safety_warning'] ?? '')
+                    );
+                    $explicitlySafe = preg_match('/(tidak beracun|aman dikonsumsi|aman diolah|sayuran aman|bumbu dapur)/i', $textBlob);
+                    $explicitlyToxic = preg_match('/(tanaman beracun|bersifat beracun|sangat beracun|toksik|mematikan|tidak untuk dikonsumsi|mengandung racun|alkaloid beracun|alkaloid toksik|berbahaya jika tertelan)/i', $textBlob);
+                    if ($explicitlyToxic && !$explicitlySafe) {
+                        $forceToxic = true;
+                    }
+                }
+            }
+
+            if ($forceToxic) {
+                $plant['is_toxic'] = true;
+                $plant['common_name_id'] = $this->sanitizeCommonName((string) ($plant['common_name_id'] ?? ''), true);
+            }
+
+            // Cegah nama Latin mentah lolos ke common_name_id
+            $curCommon = trim((string) ($plant['common_name_id'] ?? ''));
+            $curSci = trim((string) ($plant['scientific_name'] ?? ''));
+            if ($curCommon === '' || strcasecmp($curCommon, $curSci) === 0 || preg_match('/^[A-Z][a-z]+ [a-z-]+$/', $curCommon)) {
+                $mapped = $this->mapGenusToIndonesianName($curSci);
+                if ($mapped !== '') {
+                    $plant['common_name_id'] = $this->sanitizeCommonName($mapped, (bool) ($plant['is_toxic'] ?? false));
+                }
+            }
+
         }
         unset($plant);
 
@@ -886,6 +1045,45 @@ return $candidates;
             $plant['common_name_id'] = 'Rumput Israel (Ara Sungsang)';
             $plant['scientific_name'] = 'Asystasia gangetica';
             $plant['local_name'] = 'Rumput Israel, Ara Sungsang, Bayam Keremi';
+            return;
+        }
+
+        if (str_starts_with($sciLower, 'cycas ')) {
+            $plant['is_toxic'] = true;
+            $plant['common_name_id'] = 'Pakis Haji / Penawar Jambe (Beracun)';
+            $plant['local_name'] = 'Pakis Haji, Penawar Jambe, Sikas';
+            if (trim((string) ($plant['safety_warning'] ?? '')) === '') {
+                $plant['safety_warning'] = 'Seluruh bagian tanaman (terutama biji dan daun muda) mengandung toksin cycasin dan BMAA yang bersifat neurotoksik dan merusak hati. Dilarang dikonsumsi mentah.';
+            }
+            return;
+        }
+
+        if (str_starts_with($sciLower, 'solanum diphyllum') || str_starts_with($sciLower, 'solanum pseudocapsicum')) {
+            $plant['is_toxic'] = true;
+            $plant['common_name_id'] = 'Terong-terongan Semak (Beracun)';
+            $plant['local_name'] = 'Terong-terongan Semak, Jeruk-jerukan Hias';
+            $plant['safety_warning'] = 'Mengandung senyawa glikoalkaloid (solanin/etioline) yang beracun dan dapat menyebabkan mual, muntah, diare, hingga gangguan saraf jika buah atau daunnya tertelan.';
+            return;
+        }
+
+        if (str_starts_with($sciLower, 'erigeron ') || str_starts_with($sciLower, 'conyza ')) {
+            $plant['is_toxic'] = false;
+            $plant['common_name_id'] = 'Jelantir';
+            $plant['local_name'] = 'Jelantir, Sintrong, Moncor-moncor';
+            return;
+        }
+
+        if (str_starts_with($sciLower, 'davallia ')) {
+            $plant['is_toxic'] = false;
+            $plant['common_name_id'] = 'Pakis Kaki Kelinci';
+            $plant['local_name'] = 'Pakis Kaki Kelinci, Paku Tertutup';
+            return;
+        }
+
+        if (str_starts_with($sciLower, 'phymatosorus scolopendria') || str_starts_with($sciLower, 'microsorum scolopendria')) {
+            $plant['is_toxic'] = false;
+            $plant['common_name_id'] = 'Paku Wangi';
+            $plant['local_name'] = 'Paku Wangi, Paku Cecerenean';
             return;
         }
 

@@ -602,7 +602,7 @@ class HerbalController extends Controller
     {
         $canonicalScientific = $this->visionService->canonicalScientificName((string) ($plantData['scientific_name'] ?? ''));
         $commonName = trim((string) ($plantData['common_name_id'] ?? ''));
-        if ($commonName === '') {
+        if ($commonName === '' || strcasecmp($commonName, $canonicalScientific) === 0 || preg_match('/^[A-Z][a-z]+ [a-z-]+$/', $commonName)) {
             return null;
         }
 
@@ -643,7 +643,7 @@ class HerbalController extends Controller
             : $baseWarning;
 
         if (!$herbal) {
-            $herbal = Model::unguarded(function () use ($plantData, $rawSlug, $commonName, $canonicalScientific, $formattedWarning) {
+            $herbal = Model::unguarded(function () use ($plantData, $rawSlug, $commonName, $canonicalScientific, $formattedWarning, $isToxic) {
                 return Herbal::firstOrCreate(
                     ['slug' => $rawSlug],
                     [
@@ -669,7 +669,7 @@ class HerbalController extends Controller
             Model::unguarded(function () use ($herbal, $isToxic, $commonName, $formattedWarning, $plantData) {
                 $updates = [];
 
-                if ($isToxic && !$herbal->is_curated && !str_contains(strtolower($herbal->name), 'beracun')) {
+                if ($isToxic && (!$herbal->is_toxic || !str_contains(strtolower($herbal->name), 'beracun'))) {
                     $updates['name'] = Str::limit($commonName, 250, '');
                     $updates['traditional_usage'] = $plantData['traditional_usage'];
                     $updates['lab_evidence'] = $plantData['lab_evidence'] ?: $herbal->lab_evidence;
