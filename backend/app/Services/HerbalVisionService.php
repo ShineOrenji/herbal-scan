@@ -802,15 +802,19 @@ PROMPT;
                 if (trim((string) ($plant['safety_warning'] ?? '')) === '') {
                     $plant['safety_warning'] = 'Seluruh bagian tanaman mengandung kristal kalsium oksalat (raphides) yang dapat menyebabkan iritasi mulut, tenggorokan, dan saluran cerna jika tertelan. Jauhkan dari anak-anak dan hewan peliharaan.';
                 }
-            } elseif (
-                str_contains($sci, 'dieffenbachia')
-                || (str_contains($sci, 'aglaonema') && !str_contains($common, 'beracun'))
-            ) {
+            } elseif (str_contains($sci, 'dieffenbachia')) {
                 $plant['is_toxic'] = true;
                 $plant['common_name_id'] = 'Sri Rejeki (Beracun)';
                 if (trim((string) ($plant['local_name'] ?? '')) === '') {
                     $plant['local_name'] = 'Sri Rejeki, Daun Bahagia, Dieffenbachia';
                 }
+            } elseif (str_contains($sci, 'aglaonema')) {
+                $plant['is_toxic'] = true;
+                $plant['common_name_id'] = 'Aglonema Hijau / Perak (Beracun)';
+                if ($sci === '' || $sci === 'aglaonema' || str_contains($sci, 'hybrid')) {
+                    $plant['scientific_name'] = 'Aglaonema commutatum';
+                }
+                $plant['local_name'] = 'Aglonema Hijau, Aglonema Perak, Sri Rejeki Perak, Chinese Evergreen';
             }
 
             if (
