@@ -46,7 +46,7 @@ class HerbalVisionService
             $hashSeed = $base64Image . '_' . $extraHashPart . '_' . $engineTag;
         }
         $normalizedHash = hash('sha256', $hashSeed);
-        $cacheKey = "herbal_vision_pool_v40_{$normalizedHash}";
+        $cacheKey = "herbal_vision_pool_v46_{$normalizedHash}";
         $cached = Cache::get($cacheKey);
         if (is_array($cached) && !empty($cached['detected_plants'])) {
             return $cached;
@@ -76,7 +76,21 @@ class HerbalVisionService
                 . "4. DILARANG KERAS menulis nama Latin mentah di kolom common_name_id. Wajib pakai nama populer Bahasa Indonesia.\n\n";
         }
 
-        $knownHint = "ATURAN KEMURNIAN TAKSONOMI: Identifikasi spesies tumbuhan yang SEBENARNYA berdasarkan morfologi botani murni. JANGAN PERNAH memaksakan spesies baru menjadi spesies lain hanya karena kemiripan kata pada nama lokal (Bayam Brazil BUKAN Bayam Hijau; Tahi Kotok BUKAN Kenikir).\n\n";
+        $knownListSlice = [];
+        foreach (array_slice($knownSpecies, 0, 140) as $ks) {
+            $kName = trim((string) ($ks['name'] ?? ''));
+            $kSci = trim((string) ($ks['scientific_name'] ?? ''));
+            if ($kName !== '' && $kSci !== '') {
+                $knownListSlice[] = "{$kName} ({$kSci})";
+            }
+        }
+        $catalogRefStr = !empty($knownListSlice)
+            ? "DAFTAR NAMA BAKU KATALOG AKTIF (Gunakan persis nama Indonesia di bawah ini jika spesiesnya cocok agar tidak tercipta duplikat):\n" . implode(', ', $knownListSlice) . "\n\n"
+            : '';
+        $knownHint = $catalogRefStr . "ATURAN KEMURNIAN TAKSONOMI & NAMA BAKU INDONESIA:\n"
+            . "- Identifikasi spesies tumbuhan yang SEBENARNYA berdasarkan morfologi botani murni. JANGAN PERNAH memaksakan spesies berbeda menjadi satu spesies hanya karena kemiripan nama (Bayam Brazil BUKAN Bayam Hijau; Tahi Kotok BUKAN Kenikir).\n"
+            . "- Untuk *Manihot esculenta* (daun menjari 5-9 cuping lancip), WAJIB pakai common_name_id: \"Singkong\" (JANGAN \"Ubi Kayu\").\n"
+            . "- Untuk *Phyllanthus niruri* / *Phyllanthus urinaria*, WAJIB pakai common_name_id: \"Meniran Hijau\" (JANGAN \"Tanaman Meniran\").\n\n";
 
         $prompt = <<<PROMPT
 Anda adalah ahli taksonomi botani global, agronomi, dan etnofarmakologi. Tugas Anda mengidentifikasi spesies tumbuhan apa pun di dunia (tanaman herbal, tanaman buah, sayuran, tanaman hias, bonsai, maupun tumbuhan liar) secara presisi tinggi dalam kondisi dan sudut kamera apa pun. Kembalikan HANYA JSON valid.
@@ -86,9 +100,9 @@ Anda adalah ahli taksonomi botani global, agronomi, dan etnofarmakologi. Tugas A
 ATURAN PENAMAAN INDONESIA: Kolom common_name_id WAJIB memakai nama populer Bahasa Indonesia yang dikenal luas (contoh: Loa, Anggur, Sirih, Sambiloto). DILARANG memakai nama Inggris/asing (seperti Crattock, Cluster fig, Puero) atau nama Latin di common_name_id.
 
 ATURAN UTAMA ANTI-BIAS & PEMBACAAN SEGALA JARAK KAMERA:
-1. **Deteksi Single & Multi-Spesimen (1 hingga 5 Tanaman dalam 1 Bingkai)**:
-  - Pengguna dapat memotret **1 tanaman** (jarak dekat ranting/daun maupun jarak jauh pohon/bonsai utuh) ATAU **beberapa tanaman sekaligus (multi-spesimen)** dalam satu foto (misalnya 2–5 pot tanaman berdampingan atau beberapa ranting/daun berbeda dalam satu frame).
-  - Pindai seluruh area gambar: jika terdapat lebih dari 1 spesies tumbuhan yang jelas terlihat, **WAJIB** kembalikan SEMUA spesies berbeda tersebut sebagai objek terpisah di dalam array `"detected_plants"` (maksimal 5 spesimen), diurutkan dari yang paling besar/jelas di bingkai.
+1. **Deteksi Menyeluruh 1 hingga 5 Tanaman dalam 1 Bingkai (Pusat + Keempat Sudut)**:
+  - Pindai gambar secara sistematis dari **bagian tengah, kiri-atas, kanan-atas, kiri-bawah, hingga kanan-bawah**.
+  - Jika terdapat **2, 3, 4, atau 5 spesies tumbuhan berbeda** yang terlihat jelas dalam satu bingkai (termasuk tanaman yang ukurannya lebih kecil di sisi/sudut frame), **WAJIB** deteksi dan kembalikan **SEMUA** spesies berbeda tersebut dalam array `"detected_plants"` (maksimal 5 spesimen)—JANGAN berhenti di 1 atau 2 tanaman saja jika masih ada tanaman berbeda yang terlihat!
   - Setiap objek dalam `"detected_plants"` WAJIB memiliki koordinat `"box_2d": [ymin, xmin, ymax, xmax]` (skala 0–1000) yang membungkus tepat masing-masing tanaman secara terpisah (bukan satu kotak besar untuk semua).
   - Abaikan benda mati (pot, lantai, tembok, meja) dan jangan menduplikasi spesies yang sama dua kali kecuali benar-benar spesies berbeda.
   - Selama bagian tumbuhan terlihat pada foto, **WAJIB** identifikasi spesiesnya (`"is_plant": true`, `"is_confident_species": true`). Tolak (`"is_plant": false`) HANYA jika foto sama sekali bukan tumbuhan atau merupakan makanan matang (`"is_cooked_or_processed_food": true`).
@@ -161,6 +175,12 @@ ATURAN UTAMA ANTI-BIAS & PEMBACAAN SEGALA JARAK KAMERA:
   - *Tagetes erecta* (Tahi Kotok / Gumitir): Daun menyirip berbau menyengat tajam khas, bunga bonggol besar kuning/jingga -> `common_name_id`: `"Tahi Kotok"`, `scientific_name`: `"Tagetes erecta"`, `local_name`: `"Tahi Kotok, Gumitir, Marigold"`, `is_toxic`: false (BUKAN Kenikir).
   - *Cosmos caudatus* (Kenikir): Daun menyirip ganda halus beraroma segar lalapan, bunga kecil 8 kelopak merah muda -> `common_name_id`: `"Kenikir"`, `scientific_name`: `"Cosmos caudatus"`, `local_name`: `"Kenikir, Ulam Raja"`, `is_toxic`: false.
 
+
+    - **Daun Gatal (*Laportea aestuans* / *Dendrocnide*) vs Jelantir (*Erigeron sumatrensis*)**:
+      - *Daun Gatal (Laportea aestuans)*: Helai daun **lebar bulat telur hingga berbentuk hati (*ovate-cordate*)** dengan **tepi bergerigi kasar tajam** dan **rambut/bulu halus penyengat** pada permukaan daun maupun tangkainya -> WAJIB `common_name_id`: `"Daun Gatal (Beracun)"`, `is_toxic`: true. (JANGAN keliru dengan Jelantir!).
+      - *Jelantir (Erigeron sumatrensis)*: Daun **sempit memanjang seperti pita/lanset (*linear-lanceolate*)** tersusun rapat di batang tegak tanpa helai lebar berbentuk hati -> `common_name_id`: `"Jelantir"`, `is_toxic`: false.
+    - **Singkong (*Manihot esculenta*)**:
+      - Daun majemuk menjari dalam (5–9 helai lancip memancar dari ujung tangkai panjang kemerahan/hijau) -> WAJIB `common_name_id`: `"Singkong"`, `local_name`: `"Singkong, Daun Singkong, Ubi Kayu, Ketela Pohon"`, `is_toxic`: false.
     - **Gulma & Sayuran Liar Berdampingan (Multi-Deteksi dalam 1 Frame)**:
       - *Bayam Duri (Amaranthus spinosus)*: Memiliki **sepasang duri tajam di ketiak tangkai daun**, batang kemerahan/hijau tegak -> `common_name_id`: `"Bayam Duri"`, `is_toxic`: false.
       - *Bayam Liar / Bayam Kremek (Amaranthus viridis / Amaranthus blitum)*: Daun bulat telur-belah ketupat berujung tumpul/agak berlekuk di puncak, **batang lunak TIDAK berduri** -> `common_name_id`: `"Bayam Liar"`, `is_toxic`: false.
@@ -290,6 +310,9 @@ PROMPT;
 
                         $parsed = $this->decodeVisionJson($rawText);
                         if ($parsed !== null) {
+                            if (!empty($plantNetKeys) && !empty($parsed['detected_plants']) && count($parsed['detected_plants']) > 1) {
+                                $parsed = $this->verifyMultiCropsWithPlantNet($rawBytes, $parsed, $plantNetKeys);
+                            }
                             $parsed = $this->applyBotanicalGuardrails($parsed, $plantNetCandidates);
                             if ($parsed['is_plant'] && !empty($parsed['detected_plants'])) {
                                 Cache::put($cacheKey, $parsed, now()->addDays(14));
@@ -430,7 +453,10 @@ PROMPT;
             'orthosiphon ' => 'Kumis Kucing',
             'andrographis ' => 'Sambiloto',
             'centella ' => 'Pegagan',
-            'phyllanthus ' => 'Meniran',
+            'phyllanthus ' => 'Meniran Hijau',
+            'manihot ' => 'Singkong',
+            'laportea ' => 'Daun Gatal (Beracun)',
+            'dendrocnide ' => 'Daun Gatal (Beracun)',
             'coleus ' => 'Miana / Bangun-bangun',
             'hibiscus ' => 'Kembang Sepatu / Rosella',
             'ipomoea ' => 'Kangkung / Ubi Jalar',
@@ -687,7 +713,7 @@ PROMPT;
             if ($src !== false) {
                 $w = imagesx($src);
                 $h = imagesy($src);
-                $maxDim = 800;
+                $maxDim = 1280;
 
                 if ($w > $maxDim || $h > $maxDim) {
                     $ratio = $maxDim / max($w, $h);
@@ -700,7 +726,7 @@ PROMPT;
                 }
 
                 ob_start();
-                imagejpeg($src, null, 82);
+                imagejpeg($src, null, 88);
                 $jpegBytes = ob_get_clean();
                 $src = null;
 
@@ -1049,6 +1075,31 @@ PROMPT;
             $plant['common_name_id'] = 'Rumput Israel (Ara Sungsang)';
             $plant['scientific_name'] = 'Asystasia gangetica';
             $plant['local_name'] = 'Rumput Israel, Ara Sungsang, Bayam Keremi';
+            return;
+        }
+
+        if (str_starts_with($sciLower, 'manihot esculenta') || str_starts_with($sciLower, 'manihot utilissima')) {
+            $plant['is_toxic'] = false;
+            $plant['common_name_id'] = 'Singkong';
+            $plant['scientific_name'] = 'Manihot esculenta';
+            $plant['local_name'] = 'Singkong, Daun Singkong, Ubi Kayu, Ketela Pohon';
+            return;
+        }
+
+        if (str_starts_with($sciLower, 'phyllanthus niruri') || str_starts_with($sciLower, 'phyllanthus urinaria') || str_starts_with($sciLower, 'phyllanthus amarus')) {
+            $plant['is_toxic'] = false;
+            $plant['common_name_id'] = 'Meniran Hijau';
+            $plant['scientific_name'] = 'Phyllanthus niruri';
+            $plant['local_name'] = 'Meniran, Meniran Hijau, Meniran Merah, Dukung Anak';
+            return;
+        }
+
+        if (str_starts_with($sciLower, 'laportea ') || str_starts_with($sciLower, 'dendrocnide ')) {
+            $plant['is_toxic'] = true;
+            $plant['common_name_id'] = 'Daun Gatal (Beracun)';
+            if (trim((string) ($plant['local_name'] ?? '')) === '') {
+                $plant['local_name'] = 'Daun Gatal, Lateng, Jelatang Gajah';
+            }
             return;
         }
 

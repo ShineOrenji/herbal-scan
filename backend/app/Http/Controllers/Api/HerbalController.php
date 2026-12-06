@@ -613,16 +613,41 @@ class HerbalController extends Controller
         $commonName = $isToxic ? "{$baseNameWithoutTag} (Beracun)" : $baseNameWithoutTag;
 
         $rawSlug = Str::slug($baseNameWithoutTag, '_');
-        $coreSlug = preg_replace('/^(daun|pohon|tanaman|bunga|buah|rimpang|akar)_/', '', $rawSlug);
+        $coreSlug = preg_replace('/^(daun|pohon|tanaman|bunga|buah|rimpang|akar|sayur)_/', '', $rawSlug);
+        $strippedColorSlug = preg_replace('/_(hijau|liar|hutan)$/', '', (string) $coreSlug);
 
-        $slugCandidates = array_values(array_unique(array_filter([$rawSlug, $coreSlug, 'daun_' . $coreSlug, $rawSlug . '_beracun'])));
+        $slugCandidates = array_values(array_unique(array_filter([
+            $rawSlug,
+            $coreSlug,
+            $strippedColorSlug,
+            'daun_' . $coreSlug,
+            $coreSlug . '_hijau',
+            $strippedColorSlug . '_hijau',
+            $rawSlug . '_beracun',
+        ])));
         $herbal = Herbal::whereIn('slug', $slugCandidates)->first();
+        if (!$herbal) {
+            $herbal = Herbal::whereRaw('LOWER(name) = ?', [strtolower($commonName)])
+                ->orWhereRaw('LOWER(name) = ?', [strtolower($baseNameWithoutTag)])
+                ->first();
+        }
 
         $isDistinctCultivar = str_contains($rawSlug, 'aglonema_merah') || str_contains($rawSlug, 'aglonema_pink');
         if (!$herbal && !$isDistinctCultivar && $canonicalScientific !== '' && !str_ends_with(strtolower($canonicalScientific), ' hybrid')) {
             $sciParts = array_values(array_filter(explode(' ', $canonicalScientific)));
             if (count($sciParts) >= 2) {
-                $baseBinomial = strtolower($sciParts[0] . ' ' . $sciParts[1]);
+                $rawBinomial = strtolower($sciParts[0] . ' ' . $sciParts[1]);
+                $synonymLookup = [
+                    'phyllanthus urinaria' => 'phyllanthus niruri',
+                    'phyllanthus amarus' => 'phyllanthus niruri',
+                    'manihot utilissima' => 'manihot esculenta',
+                    'erigeron bonariensis' => 'erigeron sumatrensis',
+                    'conyza sumatrensis' => 'erigeron sumatrensis',
+                    'microsorum scolopendria' => 'phymatosorus scolopendria',
+                    'cycas rumphii' => 'cycas revoluta',
+                    'laportea interrupta' => 'laportea aestuans',
+                ];
+                $baseBinomial = $synonymLookup[$rawBinomial] ?? $rawBinomial;
                 $herbal = Herbal::whereRaw('LOWER(scientific_name) LIKE ?', [$baseBinomial . '%'])->first();
             }
             if (!$herbal && count($sciParts) >= 2) {
