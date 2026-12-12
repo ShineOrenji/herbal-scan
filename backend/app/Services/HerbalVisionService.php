@@ -46,7 +46,7 @@ class HerbalVisionService
             $hashSeed = $base64Image . '_' . $extraHashPart . '_' . $engineTag;
         }
         $normalizedHash = hash('sha256', $hashSeed);
-        $cacheKey = "herbal_vision_pool_v46_{$normalizedHash}";
+        $cacheKey = "herbal_vision_pool_v50_{$normalizedHash}";
         $cached = Cache::get($cacheKey);
         if (is_array($cached) && !empty($cached['detected_plants'])) {
             return $cached;
@@ -136,6 +136,11 @@ ATURAN UTAMA ANTI-BIAS & PEMBACAAN SEGALA JARAK KAMERA:
     - **Daun Dewa (*Gynura divaricata*) vs Jonghe / Sintrong (*Crassocephalum crepidioides*)**:
       - *Daun Dewa (Gynura divaricata)*: Bunga bonggol **tegak menghadap ke atas** berwarna kuning cerah hingga kuning-jingga; helai daun **tebal berdaging (semi-sukulen)** dengan permukaan berbulu halus beludru, batang berdaging sering bersemu ungu dan berumbi. Jika foto bunga tegak kuning-jingga atau batang/daun berdaging terlihat, pilih **Daun Dewa (*Gynura divaricata*)** (`is_toxic: false`), JANGAN terkecoh kandidat gulma *Crassocephalum crepidioides* dari Pl@ntNet.
       - *Jonghe / Sintrong (Crassocephalum crepidioides)*: Bunga bonggol berbentuk tabung silindris yang **merunduk/menunduk ke bawah** dengan ujung merah bata/jingga kecokelatan; daun **tipis seperti kertas (tidak berdaging)** dengan tepi bergerigi tajam tidak beraturan dan batang lunak berongga tanpa umbi.
+    - **PEMBEDA WAJIB DAUN MENJARI: Pepaya / Pepaya Muda (*Carica papaya*) vs Pepaya Jepang (*Cnidoscolus aconitifolius*) vs Singkong (*Manihot esculenta*)**:
+      - **ABAIKAN kandidat *Manihot esculenta* (Singkong) dari Pl@ntNet** apabila pangkal antar-cuping daun masih menyatu lebar atau tangkai daun berwarna hijau pucat berongga! Pl@ntNet sering salah menebak bibit pepaya dan pepaya jepang sebagai singkong.
+      - *Pepaya / Pepaya Muda (Carica papaya)*: Walau masih kecil/bibit, **bagian tengah helai daun menyatu lebar** (berlekuk menjari 3–7 cuping dangkal–sedang, TIDAK terbelah putus sampai ke titik tangkai), tepi cuping berlekuk-lekuk tidak beraturan, **tulang daun utama berwarna hijau pucat/keputihan kekuningan** memancar jelas, dan tangkai daun panjang **berongga (pipa)** hijau pucat -> WAJIB `common_name_id`: `"Pepaya"`, `scientific_name`: `"Carica papaya"`, `is_toxic`: false.
+      - *Pepaya Jepang / Chaya (Cnidoscolus aconitifolius)*: Helai daun **hijau tua mengilap berlekuk menjari 3–5 cuping lebar dengan pangkal menyatu** (mirip daun pepaya kecil/jarak), tepi bergerigi kasar/berlekuk, sering tampak kelenjar kecil di pertemuan pangkal helai dan tangkai daun, batang bergetah putih -> WAJIB `common_name_id`: `"Pepaya Jepang"`, `scientific_name`: `"Cnidoscolus aconitifolius"`, `local_name`: `"Pepaya Jepang, Chaya, Daun Pepaya Jepang"`, `is_toxic`: false.
+      - *Singkong (Manihot esculenta)*: Daun **terbelah sangat dalam hampir putus sampai ke titik pusat tangkai** membentuk **5–9 anak daun sempit memanjang berbentuk lanset** berujung runcing dengan tepi rata (tidak berlekuk-lekuk), tangkai daun ramping **padat tidak berongga** (sering berwarna **merah keunguan** atau hijau kemerahan) -> WAJIB `common_name_id`: `"Singkong"`, `scientific_name`: `"Manihot esculenta"`, `is_toxic`: false.
     - **Pepaya Muda (*Carica papaya*) vs Ginseng Jawa/Penyu (*Talinum paniculatum*)**:
       - *Pepaya (Carica papaya)*: Walau masih bibit/kecil, daun pepaya sudah berlekuk menjari (3–7 cuping menjari dengan tulang daun utama memancar pucat dari pangkal tangkai panjang berongga). JANGAN pernah mengidentifikasi daun pepaya muda sebagai Ginseng Penyu/Ginseng Jawa (yang daunnya kecil utuh tanpa lekukan, tebal berdaging seperti sendok).
     - **Kumis Kucing (*Orthosiphon aristatus*) vs Sembung/Jaka Tua (*Blumea balsamifera*)**:
@@ -455,6 +460,7 @@ PROMPT;
             'centella ' => 'Pegagan',
             'phyllanthus ' => 'Meniran Hijau',
             'manihot ' => 'Singkong',
+            'cnidoscolus ' => 'Pepaya Jepang',
             'laportea ' => 'Daun Gatal (Beracun)',
             'dendrocnide ' => 'Daun Gatal (Beracun)',
             'coleus ' => 'Miana / Bangun-bangun',
@@ -1075,6 +1081,14 @@ PROMPT;
             $plant['common_name_id'] = 'Rumput Israel (Ara Sungsang)';
             $plant['scientific_name'] = 'Asystasia gangetica';
             $plant['local_name'] = 'Rumput Israel, Ara Sungsang, Bayam Keremi';
+            return;
+        }
+
+        if (str_starts_with($sciLower, 'cnidoscolus aconitifolius') || str_starts_with($sciLower, 'cnidoscolus chayamansa')) {
+            $plant['is_toxic'] = false;
+            $plant['common_name_id'] = 'Pepaya Jepang';
+            $plant['scientific_name'] = 'Cnidoscolus aconitifolius';
+            $plant['local_name'] = 'Pepaya Jepang, Chaya, Daun Pepaya Jepang';
             return;
         }
 
