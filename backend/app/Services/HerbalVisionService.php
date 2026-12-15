@@ -46,7 +46,7 @@ class HerbalVisionService
             $hashSeed = $base64Image . '_' . $extraHashPart . '_' . $engineTag;
         }
         $normalizedHash = hash('sha256', $hashSeed);
-        $cacheKey = "herbal_vision_pool_v50_{$normalizedHash}";
+        $cacheKey = "herbal_vision_pool_v55_{$normalizedHash}";
         $cached = Cache::get($cacheKey);
         if (is_array($cached) && !empty($cached['detected_plants'])) {
             return $cached;
@@ -136,7 +136,6 @@ ATURAN UTAMA ANTI-BIAS & PEMBACAAN SEGALA JARAK KAMERA:
     - **Daun Dewa (*Gynura divaricata*) vs Jonghe / Sintrong (*Crassocephalum crepidioides*)**:
       - *Daun Dewa (Gynura divaricata)*: Bunga bonggol **tegak menghadap ke atas** berwarna kuning cerah hingga kuning-jingga; helai daun **tebal berdaging (semi-sukulen)** dengan permukaan berbulu halus beludru, batang berdaging sering bersemu ungu dan berumbi. Jika foto bunga tegak kuning-jingga atau batang/daun berdaging terlihat, pilih **Daun Dewa (*Gynura divaricata*)** (`is_toxic: false`), JANGAN terkecoh kandidat gulma *Crassocephalum crepidioides* dari Pl@ntNet.
       - *Jonghe / Sintrong (Crassocephalum crepidioides)*: Bunga bonggol berbentuk tabung silindris yang **merunduk/menunduk ke bawah** dengan ujung merah bata/jingga kecokelatan; daun **tipis seperti kertas (tidak berdaging)** dengan tepi bergerigi tajam tidak beraturan dan batang lunak berongga tanpa umbi.
-    - **PEMBEDA WAJIB DAUN MENJARI: Pepaya / Pepaya Muda (*Carica papaya*) vs Pepaya Jepang (*Cnidoscolus aconitifolius*) vs Singkong (*Manihot esculenta*)**:
       - **ABAIKAN kandidat *Manihot esculenta* (Singkong) dari Pl@ntNet** apabila pangkal antar-cuping daun masih menyatu lebar atau tangkai daun berwarna hijau pucat berongga! Pl@ntNet sering salah menebak bibit pepaya dan pepaya jepang sebagai singkong.
       - *Pepaya / Pepaya Muda (Carica papaya)*: Walau masih kecil/bibit, **bagian tengah helai daun menyatu lebar** (berlekuk menjari 3–7 cuping dangkal–sedang, TIDAK terbelah putus sampai ke titik tangkai), tepi cuping berlekuk-lekuk tidak beraturan, **tulang daun utama berwarna hijau pucat/keputihan kekuningan** memancar jelas, dan tangkai daun panjang **berongga (pipa)** hijau pucat -> WAJIB `common_name_id`: `"Pepaya"`, `scientific_name`: `"Carica papaya"`, `is_toxic`: false.
       - *Pepaya Jepang / Chaya (Cnidoscolus aconitifolius)*: Helai daun **hijau tua mengilap berlekuk menjari 3–5 cuping lebar dengan pangkal menyatu** (mirip daun pepaya kecil/jarak), tepi bergerigi kasar/berlekuk, sering tampak kelenjar kecil di pertemuan pangkal helai dan tangkai daun, batang bergetah putih -> WAJIB `common_name_id`: `"Pepaya Jepang"`, `scientific_name`: `"Cnidoscolus aconitifolius"`, `local_name`: `"Pepaya Jepang, Chaya, Daun Pepaya Jepang"`, `is_toxic`: false.
@@ -184,6 +183,11 @@ ATURAN UTAMA ANTI-BIAS & PEMBACAAN SEGALA JARAK KAMERA:
     - **Daun Gatal (*Laportea aestuans* / *Dendrocnide*) vs Jelantir (*Erigeron sumatrensis*)**:
       - *Daun Gatal (Laportea aestuans)*: Helai daun **lebar bulat telur hingga berbentuk hati (*ovate-cordate*)** dengan **tepi bergerigi kasar tajam** dan **rambut/bulu halus penyengat** pada permukaan daun maupun tangkainya -> WAJIB `common_name_id`: `"Daun Gatal (Beracun)"`, `is_toxic`: true. (JANGAN keliru dengan Jelantir!).
       - *Jelantir (Erigeron sumatrensis)*: Daun **sempit memanjang seperti pita/lanset (*linear-lanceolate*)** tersusun rapat di batang tegak tanpa helai lebar berbentuk hati -> `common_name_id`: `"Jelantir"`, `is_toxic`: false.
+
+    - **Daun Mustajab (Nama Lokal Populer di Indonesia)**:
+      - Istilah lokal *"Daun Mustajab"* merujuk pada dua spesies berbeda berdasarkan bentuk daunnya:
+        1. *Daun Afrika / Daun Mustajab (Vernonia amygdalina)*: Daun tunggal **bulat telur memanjang hingga lanset (*elliptic-lanceolate*)**, tepi bergerigi halus, permukaan hijau tua agak kesat, rasa sangat pahit -> `common_name_id`: `"Daun Afrika (Daun Mustajab)"`, `scientific_name`: `"Vernonia amygdalina"`.
+        2. *Kipahit / Daun Insulin / Daun Mustajab (Tithonia diversifolia)*: Daun **berlekuk menjari 3–5 cuping dalam** dengan permukaan berbulu halus agak kasar dan tepi bergerigi (sering keliru dikira singkong atau pepaya jepang) -> `common_name_id`: `"Kipahit / Daun Insulin (Daun Mustajab)"`, `scientific_name`: `"Tithonia diversifolia"`.
     - **Singkong (*Manihot esculenta*)**:
       - Daun majemuk menjari dalam (5–9 helai lancip memancar dari ujung tangkai panjang kemerahan/hijau) -> WAJIB `common_name_id`: `"Singkong"`, `local_name`: `"Singkong, Daun Singkong, Ubi Kayu, Ketela Pohon"`, `is_toxic`: false.
     - **Gulma & Sayuran Liar Berdampingan (Multi-Deteksi dalam 1 Frame)**:
@@ -776,7 +780,49 @@ PROMPT;
     private function applyBotanicalGuardrails(array $parsed, array $pnCandidates): array
     {
         if (empty($parsed['detected_plants']) || !is_array($parsed['detected_plants'])) {
-            return $parsed;
+                    // GERBANG VERIFIKASI SILANG PLANTNET VS GEMINI (ANTI-NGASAL UNIVERSAL)
+        $topPn = $pnCandidates[0] ?? null;
+        $topPnScore = is_array($topPn) ? (float) ($topPn['score_percent'] ?? 0) : 0.0;
+        $topPnSci = is_array($topPn)
+            ? strtolower($this->canonicalScientificName((string) ($topPn['scientific_name'] ?? '')))
+            : '';
+
+        if (!empty($parsed['detected_plants']) && is_array($parsed['detected_plants'])) {
+            $filteredPlants = [];
+            foreach ($parsed['detected_plants'] as $pItem) {
+                $gemSci = strtolower($this->canonicalScientificName((string) ($pItem['scientific_name'] ?? '')));
+                $gemConf = (int) ($pItem['confidence'] ?? 0);
+
+                // 1. Jika Pl@ntNet sangat rendah (<28%) DAN Gemini juga ragu (<80%), tolak menebak pada foto tunggal
+                if (count($parsed['detected_plants']) === 1 && $topPnScore < 28.0 && $gemConf < 80) {
+                    continue;
+                }
+
+                // 2. Jika Pl@ntNet dan Gemini tidak sepakat pada spesies tunggal, turunkan confidence agar tidak menipu pengguna
+                if (count($parsed['detected_plants']) === 1 && $topPnSci !== '' && $gemSci !== '' && $topPnSci !== $gemSci) {
+                    $pItem['confidence'] = min($gemConf, 68);
+                    $pItem['is_confident_species'] = false;
+                }
+
+                // 3. Tambahkan catatan transparansi jika akurasi daun < 78%
+                if (($pItem['confidence'] ?? 0) < 78 && !($pItem['is_toxic'] ?? false)) {
+                    $warn = trim((string) ($pItem['safety_warning'] ?? ''));
+                    if (!str_contains(strtolower($warn), 'akurasi')) {
+                        $cVal = (int) ($pItem['confidence'] ?? 65);
+                        $pItem['safety_warning'] = "Catatan Akurasi ({$cVal}%): Bentuk daun tanaman ini memiliki kemiripan dengan spesies lain. Pastikan ciri batang, getah, aroma, atau bunga cocok dengan 3 foto referensi sebelum dimanfaatkan. " . $warn;
+                    }
+                }
+
+                $filteredPlants[] = $pItem;
+            }
+
+            $parsed['detected_plants'] = $filteredPlants;
+            if (empty($filteredPlants) && empty($parsed['rejection_reason'])) {
+                $parsed['rejection_reason'] = 'Ciri daun pada foto ini belum cukup khas untuk memastikan satu spesies secara akurat (banyak tumbuhan memiliki bentuk daun serupa). Silakan foto lebih dekat dengan cahaya terang atau sertakan batang, tangkai, bunga, maupun buahnya.';
+            }
+        }
+
+        return $parsed;
         }
 
         $topPnScore = !empty($pnCandidates) ? (int) round((float) ($pnCandidates[0]['score_percent'] ?? 0)) : null;
