@@ -46,7 +46,7 @@ class HerbalVisionService
             $hashSeed = $base64Image . '_' . $extraHashPart . '_' . $engineTag;
         }
         $normalizedHash = hash('sha256', $hashSeed);
-        $cacheKey = "herbal_vision_pool_v60_{$normalizedHash}";
+        $cacheKey = "herbal_vision_pool_v61_{$normalizedHash}";
         $cached = Cache::get($cacheKey);
         if (is_array($cached) && !empty($cached['detected_plants'])) {
             return $cached;
@@ -108,7 +108,7 @@ class HerbalVisionService
                     $pnFallback['has_toxic_lookalike'] = $hasToxicFb;
                     if (!empty($top3Fb) && empty($pnFallback['detected_plants'])) {
                         $cList = array_map(
-                            fn ($t) => $t['name'] . ' (' . $t['scientific_name'] . ', ' . $t['confidence'] . '%)',
+                            fn ($t) => strcasecmp($t['name'], $t['scientific_name']) === 0 ? "{$t['scientific_name']}, {$t['confidence']}%" : "{$t['name']} ({$t['scientific_name']}, {$t['confidence']}%)",
                             $top3Fb
                         );
                         $pnFallback['rejection_reason'] = 'Layanan analisis mendalam sedang sibuk. Kandidat sementara Pl@ntNet: '
@@ -132,14 +132,48 @@ class HerbalVisionService
         $isCooked = (bool) ($parsedS1['is_cooked_or_processed_food'] ?? false);
         $specimens = is_array($parsedS1['specimens'] ?? null) ? array_values(array_slice($parsedS1['specimens'], 0, 5)) : [];
 
+        if (empty($specimens) && !empty($parsedS1['candidates']) && is_array($parsedS1['candidates'])) {
+            $specimens = [[
+                'box_2d' => [100, 100, 900, 900],
+                'observed_traits' => trim((string) ($parsedS1['observed_traits'] ?? '')),
+                'candidates' => $parsedS1['candidates'],
+            ]];
+        }
+
         if (!$isPlant || $isCooked || empty($specimens)) {
+            $reasonEmpty = trim((string) ($parsedS1['rejection_reason'] ?? ''));
+            $top3Empty = [];
+            $hasToxEmpty = false;
+            if ($isPlant && !$isCooked && empty($specimens) && !empty($plantNetCandidates)) {
+                foreach (array_slice($plantNetCandidates, 0, 3) as $cand) {
+                    $cSci = trim((string) ($cand['scientific_name'] ?? ''));
+                    if ($cSci === '') continue;
+                    $cTox = $this->isKnownToxicSpecies($cSci);
+                    if ($cTox) $hasToxEmpty = true;
+                    $top3Empty[] = [
+                        'name' => $this->formatCandidateDisplayName($cSci, $cand['common_names'] ?? []),
+                        'scientific_name' => $cSci,
+                        'confidence' => (int) round((float) ($cand['score_percent'] ?? 0)),
+                        'is_toxic' => $cTox,
+                        'source' => 'plantnet',
+                        'reason' => 'Kandidat pembanding Pl@ntNet.',
+                    ];
+                }
+                if ($reasonEmpty === '' && !empty($top3Empty)) {
+                    $cStr = array_map(fn ($t) => strcasecmp($t['name'], $t['scientific_name']) === 0 ? "{$t['scientific_name']}, {$t['confidence']}%" : "{$t['name']} ({$t['scientific_name']}, {$t['confidence']}%)", $top3Empty);
+                    $reasonEmpty = 'Kandidat sementara Pl@ntNet: ' . implode('; ', $cStr) . '. ' . ($hasToxEmpty ? 'PERINGATAN KEAMANAN: Salah satu kandidat berpotensi BERACUN, jangan dikonsumsi. ' : '') . 'Sertakan foto tangkai, batang, bunga, atau buah agar lebih pasti.';
+                }
+            }
+            if ($isPlant && !$isCooked && $reasonEmpty === '') {
+                $reasonEmpty = 'Struktur tanaman belum terbaca jelas. Silakan foto ulang lebih dekat dengan cahaya terang menyertakan batang, tangkai, bunga, atau buah.';
+            }
             return [
                 'is_plant' => $isPlant,
                 'is_cooked_or_processed_food' => $isCooked,
-                'rejection_reason' => trim((string) ($parsedS1['rejection_reason'] ?? '')),
+                'rejection_reason' => $reasonEmpty,
                 'observed_traits' => null,
-                'has_toxic_lookalike' => false,
-                'top_3' => [],
+                'has_toxic_lookalike' => $hasToxEmpty,
+                'top_3' => $top3Empty,
                 'detected_plants' => [],
             ];
         }
@@ -224,7 +258,7 @@ class HerbalVisionService
             $toxicNames = [];
             foreach ($dedupTop3 as $item) {
                 if (!empty($item['is_toxic'])) {
-                    $toxicNames[] = $item['name'] . ' (' . $item['scientific_name'] . ')';
+                    $toxicNames[] = strcasecmp($item['name'], $item['scientific_name']) === 0 ? $item['scientific_name'] : $item['name'] . ' (' . $item['scientific_name'] . ')';
                 }
             }
 
@@ -237,7 +271,7 @@ class HerbalVisionService
             }
             if (!empty($dedupTop3)) {
                 $formattedList = array_map(
-                    fn ($t) => $t['name'] . ' (' . $t['scientific_name'] . ', ~' . $t['confidence'] . '%)',
+                    fn ($t) => strcasecmp($t['name'], $t['scientific_name']) === 0 ? "{$t['scientific_name']}, ~{$t['confidence']}%" : "{$t['name']} ({$t['scientific_name']}, ~{$t['confidence']}%)",
                     $dedupTop3
                 );
                 $partsMsg[] = 'Kandidat terdekat: ' . implode('; ', $formattedList) . '.';
@@ -359,7 +393,7 @@ PROMPT;
 
                     if ($response->successful()) {
                         $rawText = $this->extractGeminiText($response->json());
-                        $parsed = $this->decodeVisionJson($rawText);
+                        $parsed = $this->decodeRawJsonObject($rawText);
                         if (is_array($parsed)) {
                             return [
                                 'parsed' => $parsed,
@@ -714,7 +748,7 @@ PROMPT;
                         ]);
 
                     if ($response->successful()) {
-                        $decoded = $this->decodeVisionJson($this->extractGeminiText($response->json()));
+                        $decoded = $this->decodeRawJsonObject($this->extractGeminiText($response->json()));
                         if (is_array($decoded) && is_array($decoded['items'] ?? null) && !empty($decoded['items'])) {
                             $s2Items = $decoded['items'];
                             break 2;
@@ -855,6 +889,29 @@ PROMPT;
         return $rawText;
     }
 
+    private function decodeRawJsonObject(string $rawText): ?array
+    {
+        $trimmed = trim($rawText);
+        if ($trimmed === '') {
+            return null;
+        }
+        $clean = preg_replace('/^\x60{3}(?:json)?\s*|\s*\x60{3}$/i', '', $trimmed);
+        $clean = trim((string) $clean);
+        $decoded = json_decode($clean, true);
+        if (is_array($decoded)) {
+            return $decoded;
+        }
+        $first = strpos($clean, '{');
+        $last = strrpos($clean, '}');
+        if ($first !== false && $last !== false && $last > $first) {
+            $slice = substr($clean, $first, $last - $first + 1);
+            $decoded = json_decode($slice, true);
+            if (is_array($decoded)) {
+                return $decoded;
+            }
+        }
+        return null;
+    }
     private function buildPlantNetFallbackResponse(array $pnCandidates): ?array
     {
         $top = $pnCandidates[0] ?? null;
@@ -979,6 +1036,8 @@ PROMPT;
             'euphorbia pulcherrima' => 'Kastuba (Beracun)',
             'euphorbia milii' => 'Mahkota Duri (Beracun)',
             'datura metel' => 'Kecubung (Beracun)',
+            'jatropha curcas' => 'Jarak Pagar (Beracun)',
+            'ricinus communis' => 'Jarak Kepyar (Beracun)',
             'datura stramonium' => 'Kecubung Putih (Beracun)',
             'datura innoxia' => 'Kecubung Pendek (Beracun)',
             'brugmansia suaveolens' => 'Terompet Malaikat (Beracun)',
