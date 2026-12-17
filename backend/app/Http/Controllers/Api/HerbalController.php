@@ -493,7 +493,9 @@ class HerbalController extends Controller
                 'is_toxic' => false,
                 'message' => !empty($vision['rejection_reason']) ? $vision['rejection_reason'] : $defaultMsg,
                 'plants' => [],
-                'top_3' => [],
+                'top_3' => $vision['top_3'] ?? [],
+                'observed_traits' => $vision['observed_traits'] ?? null,
+                'has_toxic_lookalike' => (bool) ($vision['has_toxic_lookalike'] ?? false),
                 'source' => $isCookedFood ? 'cooked_food_rejected' : 'vision_uncertain_rejected',
             ];
 
@@ -580,7 +582,9 @@ class HerbalController extends Controller
                 'is_toxic' => false,
                 'message' => $rejectMsg,
                 'plants' => [],
-                'top_3' => [],
+                'top_3' => $vision['top_3'] ?? [],
+                'observed_traits' => $vision['observed_traits'] ?? null,
+                'has_toxic_lookalike' => (bool) ($vision['has_toxic_lookalike'] ?? false),
                 'source' => 'low_confidence_rejected',
             ];
 

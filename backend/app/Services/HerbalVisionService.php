@@ -38,7 +38,7 @@ class HerbalVisionService
         }
 
         $plantNetKeys = $this->resolvePlantNetKeys();
-        $engineTag = empty($plantNetKeys) ? 'gemini_only' : 'hybrid_pn_gemini';
+        $engineTag = empty($plantNetKeys) ? 'gemini_only_s1s2' : 'hybrid_pn_gemini_s1s2';
 
         $hashSeed = $base64Image . '_' . $engineTag;
         if (!empty($extraOptimized)) {
@@ -46,179 +46,274 @@ class HerbalVisionService
             $hashSeed = $base64Image . '_' . $extraHashPart . '_' . $engineTag;
         }
         $normalizedHash = hash('sha256', $hashSeed);
-        $cacheKey = "herbal_vision_pool_v58_{$normalizedHash}";
+        $cacheKey = "herbal_vision_pool_v60_{$normalizedHash}";
         $cached = Cache::get($cacheKey);
         if (is_array($cached) && !empty($cached['detected_plants'])) {
             return $cached;
         }
 
+        // Penilai independen #1: Pl@ntNet pada foto utuh (+ sudut tambahan bila ada)
         $plantNetCandidates = [];
         if (!empty($plantNetKeys)) {
             $plantNetCandidates = $this->queryPlantNetCandidates($rawBytes, $mimeType, $plantNetKeys, $extraOptimized);
         }
 
-        $plantNetHint = '';
-        if (!empty($plantNetCandidates)) {
-            $lines = [];
-            foreach ($plantNetCandidates as $idx => $cand) {
-                $rank = $idx + 1;
-                $commonStr = !empty($cand['common_names']) ? ' | Nama umum: ' . implode(', ', array_slice($cand['common_names'], 0, 3)) : '';
-                $familyStr = $cand['family'] !== '' ? " | Famili: {$cand['family']}" : '';
-                $lines[] = "{$rank}. {$cand['scientific_name']} (Skor PlantNet: {$cand['score_percent']}%{$familyStr}{$commonStr})";
-            }
-
-            $plantNetHint = "PETUNJUK REFERENSI TAKSONOMI PLANTNET (UNTUK SPESIMEN UTAMA / MASING-MASING FOTO):\n"
-                . implode("\n", $lines) . "\n\n"
-                . "ATURAN WAJIB HIBRIDA GLOBAL:\n"
-                . "1. Pl@ntNet hanya menganalisis satu objek dominan per foto. Jika dalam 1 bingkai terdapat LEBIH DARI 1 SPESIES TUMBUHAN berbeda (misalnya Bayam Liar, Bayam Duri, dan Jelantir tumbuh berdampingan), WAJIB deteksi SEMUA spesies berbeda tersebut dalam array detected_plants lengkap dengan box_2d masing-masing—JANGAN pernah menyusutkannya menjadi 1 spesies hanya karena Pl@ntNet cuma memberi 1 kandidat!\n"
-                . "2. Jika pengguna mengunggah 2–3 foto: periksa apakah foto-foto tersebut adalah sudut berbeda dari 1 tanaman yang sama ATAU beberapa spesies berbeda (misalnya 2 jenis pakis/tanaman berbeda). Jika berbeda spesies, keluarkan SEMUANYA sebagai objek terpisah di detected_plants.\n"
-                . "3. Gunakan kandidat Pl@ntNet sebagai referensi HANYA jika skornya >= 45% dan morfologi daun/batang cocok. Abaikan kandidat Pl@ntNet beriklim dingin/asing (seperti Polypodium cambricum, Cornus sericea, Ocotea foetens, Coussapoa) jika foto diambil di lingkungan tropis, lalu tentukan spesies sebenarnya berdasarkan morfologi visual.\n"
-                . "4. DILARANG KERAS menulis nama Latin mentah di kolom common_name_id. Wajib pakai nama populer Bahasa Indonesia.\n\n";
+        // Penilai independen #2: Gemini Stage-1 (visual murni, TANPA bias katalog & TANPA bocoran Pl@ntNet)
+        $imageParts = [
+            [
+                'inline_data' => [
+                    'mime_type' => $mimeType,
+                    'data' => $base64Image,
+                ],
+            ],
+        ];
+        foreach ($extraOptimized as $item) {
+            $imageParts[] = [
+                'inline_data' => [
+                    'mime_type' => $item['mime_type'],
+                    'data' => $item['data'],
+                ],
+            ];
         }
 
-        $knownHint = "ATURAN KEMURNIAN TAKSONOMI & NAMA BAKU INDONESIA:\n"
-            . "- Identifikasi spesies tumbuhan yang SEBENARNYA berdasarkan morfologi botani murni. JANGAN memaksakan spesies berbeda menjadi satu spesies hanya karena kemiripan nama lokal (Bayam Brazil BUKAN Bayam Hijau; Tahi Kotok BUKAN Kenikir).\n"
-            . "- Untuk *Manihot esculenta*, gunakan common_name_id: \"Singkong\". Untuk *Phyllanthus niruri* / *Phyllanthus urinaria*, gunakan common_name_id: \"Meniran Hijau\".\n"
-            . "- JANGAN menebak nama spesies hanya karena familinya umum jika ciri pembeda belum tampak di foto.\n\n";
+        $stage1 = $this->runStage1VisualCandidates($imageParts, $geminiKeys);
+        $parsedS1 = $stage1['parsed'];
 
-        $prompt = <<<PROMPT
-Anda adalah ahli taksonomi botani global, agronomi, dan etnofarmakologi. Tugas Anda mengidentifikasi spesies tumbuhan apa pun di dunia (tanaman herbal, tanaman buah, sayuran, tanaman hias, bonsai, maupun tumbuhan liar) secara presisi tinggi dalam kondisi dan sudut kamera apa pun. Kembalikan HANYA JSON valid.
+        if ($parsedS1 === null) {
+            if (!empty($plantNetCandidates)) {
+                $pnFallback = $this->buildPlantNetFallbackResponse($plantNetCandidates);
+                if ($pnFallback !== null) {
+                    $pnFallback = $this->applyBotanicalGuardrails($pnFallback, $plantNetCandidates);
+                    $top3Fb = [];
+                    $hasToxicFb = false;
+                    foreach (array_slice($plantNetCandidates, 0, 3) as $cand) {
+                        $cSci = trim((string) ($cand['scientific_name'] ?? ''));
+                        if ($cSci === '') {
+                            continue;
+                        }
+                        $cTox = $this->isKnownToxicSpecies($cSci);
+                        if ($cTox) {
+                            $hasToxicFb = true;
+                        }
+                        $top3Fb[] = [
+                            'name' => $this->formatCandidateDisplayName($cSci, $cand['common_names'] ?? []),
+                            'scientific_name' => $cSci,
+                            'confidence' => (int) round((float) ($cand['score_percent'] ?? 0)),
+                            'is_toxic' => $cTox,
+                            'source' => 'plantnet',
+                            'reason' => 'Kandidat pencocokan sementara Pl@ntNet.',
+                        ];
+                    }
+                    $pnFallback['top_3'] = $top3Fb;
+                    $pnFallback['has_toxic_lookalike'] = $hasToxicFb;
+                    if (!empty($top3Fb) && empty($pnFallback['detected_plants'])) {
+                        $cList = array_map(
+                            fn ($t) => $t['name'] . ' (' . $t['scientific_name'] . ', ' . $t['confidence'] . '%)',
+                            $top3Fb
+                        );
+                        $pnFallback['rejection_reason'] = 'Layanan analisis mendalam sedang sibuk. Kandidat sementara Pl@ntNet: '
+                            . implode('; ', $cList) . '. '
+                            . ($hasToxicFb ? 'PERINGATAN KEAMANAN: Salah satu kandidat berpotensi BERACUN, jangan dikonsumsi. ' : '')
+                            . 'Silakan coba pindai ulang beberapa saat lagi atau sertakan foto batang, bunga, maupun buah.';
+                    }
+                    return $pnFallback;
+                }
+            }
 
-{$plantNetHint}{$knownHint}ANALISIS MULTI-FOTO (JIKA ADA 2–3 FOTO): Periksa seluruh foto yang diunggah. Jika semua foto menampilkan bagian berbeda dari 1 spesies yang sama (daun, batang, bunga/buah), gabungkan cirinya untuk mengunci 1 spesies paling presisi. Namun jika foto-foto tersebut menampilkan 2–3 spesies tumbuhan yang berbeda (misalnya Foto 1 Pakis Kaki Kelinci dan Foto 2 Paku Wangi), identifikasi SEMUA spesies berbeda tersebut sebagai objek terpisah dalam array detected_plants!
+            $lastStatus = (int) ($stage1['lastStatus'] ?? 0);
+            $lastApiMessage = (string) ($stage1['lastApiMessage'] ?? 'Layanan analisis sedang sibuk.');
+            if (in_array($lastStatus, [429, 503], true)) {
+                throw new RuntimeException('Seluruh jalur analisis sedang padat sesaat. Silakan tekan Identifikasi Spesimen kembali.');
+            }
+            throw new RuntimeException("Gagal menganalisis spesimen ({$lastStatus}): {$lastApiMessage}");
+        }
 
-ATURAN PENAMAAN INDONESIA: Kolom common_name_id WAJIB memakai nama populer Bahasa Indonesia yang dikenal luas (contoh: Loa, Anggur, Sirih, Sambiloto). DILARANG memakai nama Inggris/asing (seperti Crattock, Cluster fig, Puero) atau nama Latin di common_name_id.
+        $isPlant = (bool) ($parsedS1['is_plant'] ?? false);
+        $isCooked = (bool) ($parsedS1['is_cooked_or_processed_food'] ?? false);
+        $specimens = is_array($parsedS1['specimens'] ?? null) ? array_values(array_slice($parsedS1['specimens'], 0, 5)) : [];
 
-ATURAN UTAMA ANTI-BIAS & PEMBACAAN SEGALA JARAK KAMERA:
-1. **Deteksi Menyeluruh 1 hingga 5 Tanaman dalam 1 Bingkai (Pusat + Keempat Sudut)**:
-  - Pindai gambar secara sistematis dari **bagian tengah, kiri-atas, kanan-atas, kiri-bawah, hingga kanan-bawah**.
-  - Jika terdapat **2, 3, 4, atau 5 spesies tumbuhan berbeda** yang terlihat jelas dalam satu bingkai (termasuk tanaman yang ukurannya lebih kecil di sisi/sudut frame), **WAJIB** deteksi dan kembalikan **SEMUA** spesies berbeda tersebut dalam array `"detected_plants"` (maksimal 5 spesimen)—JANGAN berhenti di 1 atau 2 tanaman saja jika masih ada tanaman berbeda yang terlihat!
-  - Setiap objek dalam `"detected_plants"` WAJIB memiliki koordinat `"box_2d": [ymin, xmin, ymax, xmax]` (skala 0–1000) yang membungkus tepat masing-masing tanaman secara terpisah (bukan satu kotak besar untuk semua).
-  - Abaikan benda mati (pot, lantai, tembok, meja) dan jangan menduplikasi spesies yang sama dua kali kecuali benar-benar spesies berbeda.
-  - Jika foto bukan tumbuhan atau merupakan makanan matang/olahan, tolak (`"is_plant": false`, `"is_cooked_or_processed_food": true`). Jika foto berupa tumbuhan namun hanya terlihat daun generik/ambigu (tanpa ciri pembeda khas seperti tangkai, batang, bunga, atau buah) sehingga mirip beberapa spesies, **DILARANG menebak yakin**: set `"is_plant": true`, `"is_confident_species": false`, beri `confidence` jujur (`25–50`), tulis 2–3 kandidat pembanding di `description`, dan isi alasan singkat di `rejection_reason`.
-2. **Kunci Determinasi Botani Wajib (`botanical_key_check`)**:
-  - **Bentuk & Lekukan Tepi Daun (`leaf_lobes_and_margin`)**: Periksa apakah berlekuk menjari (*palmately lobed* seperti Daun Tin *Ficus carica*, Anggur, Pepaya, Singkong) atau utuh tanpa lekukan (*unlobed* seperti Loa *Ficus racemosa*, Sancang *Premna*, Saeng Simbar *Serissa*, Hokianti *Ehretia*).
-  - **Pola Pertulangan & Tekstur (`venation_and_surface`)**: Periksa tulang daun (menyirip, menjari, melengkung, sejajar) dan tekstur permukaan (mengilap, berbulu halus, berbintik putih mikro, atau tebal berdaging).
-  - **Pembeda Spesies Mirip & Bonsai Populer (`lookalike_differentiation`)**:
-    - **Aglonema Merah / Pink (*Aglaonema rotundum* / *Aglaonema costatum* / kultivar *Red Anjamani* / *Lady Valentine*) vs Sri Rejeki Hijau (*Dieffenbachia seguine* / *Aglaonema commutatum*)**:
-      - *Aglonema Merah / Pink*: Helai daun bulat telur-lonjong dengan corak/tulang daun/pinggiran berwarna **merah muda (pink), merah tua, atau magenta** yang kontras di atas hijau; tangkai daun sering bersemu merah muda/putih. WAJIB identifikasi sebagai **`Aglonema Merah / Pink (Beracun)`** (`scientific_name`: `"Aglaonema rotundum"` atau `"Aglaonema hybrid"`, `is_toxic`: true), JANGAN disamakan dengan `"Sri Rejeki"` hijau.
-      - *Sri Rejeki (Dieffenbachia / Aglaonema hijau-perak)*: Helai daun hijau dengan bercak/garis **putih kehijauan atau perak** tanpa dominasi warna pink/merah; mengandung kristal kalsium oksalat (`is_toxic`: true).
-    - **Anggur Budidaya (*Vitis vinifera* / *Vitis labrusca*) vs Anggur Liar / Galing / Moonseed (*Cayratia trifolia*, *Ampelopsis*, *Menispermum*)**:
-      - *Anggur Budidaya (Vitis)*: Daun tunggal berlekuk menjari (3–5 cuping) bertepi bergerigi kasar, sulur bercabang tumbuh berhadapan dengan tangkai daun pada batang berkayu; aman (`is_toxic`: false).
-      - *Anggur Liar / Galing / Lakum (Cayratia trifolia)*: Daun majemuk beranak daun 3 (*trifoliate*) bertepi bergerigi, buah beri kecil hitam keunguan yang menimbulkan rasa gatal/iritasi tenggorokan (`is_toxic`: true, identifikasi sebagai **`Anggur Liar / Galing (Beracun)`**).
-      - *Moonseed (Menispermum)*: Tangkai daun menempel agak ke dalam helai bawah (*peltate*), daun berlekuk dangkal tanpa gerigi tajam, buah/biji beracun (`is_toxic`: true).
-    - **Talas Konsumsi (*Colocasia esculenta*) vs Sente / Keladi Hias Beracun (*Alocasia macrorrhizos*, *Caladium bicolor*)**:
-      - *Talas (Colocasia)*: Tangkai daun menempel di bagian dalam permukaan bawah helai daun (*peltate*), daun hijau polos lembut dengan ujung mengarah ke bawah; aman setelah dimasak matang (`is_toxic`: false).
-      - *Sente / Keladi Hias (Alocasia / Caladium)*: Pangkal daun terbelah tajam hingga ke titik tangkai (*sagittate*), ujung daun mendongak ke atas atau bercorak merah/putih mencolok; beracun (`is_toxic`: true).
-    - **Sirih Hijau (*Piper betle*) vs Sirih Merah (*Piper ornatum* / *Piper crocatum*) vs Sirih Cina (*Peperomia pellucida*)**:
-      - *Sirih Merah*: Permukaan atas hijau keperakan dengan tulang daun merah-keunguan, permukaan bawah daun berwarna merah marun/ungu tua.
-      - *Sirih Cina / Ketumpang Air*: Terna kecil lunak berbatang bening berair, daun kecil berbentuk hati tipis mengilap.
-    - **Kunyit (*Curcuma longa*) vs Temulawak (*Curcuma zanthorrhiza*) vs Jahe (*Zingiber officinale*)**:
-      - *Temulawak*: Daun lebar dengan pita/garis ungu kecokelatan di sepanjang tulang tengah daun.
-      - *Kunyit*: Daun hijau polos lebih lebar tanpa garis ungu, rimpang jingga pekat.
-      - *Jahe*: Daun sempit memanjang seperti pita/bambu.
-    - **Pandan Wangi (*Pandanus amaryllifolius*) vs Bakung Beracun (*Crinum asiaticum*)**:
-      - *Pandan Wangi*: Daun pita beraroma wangi khas dengan tulang tengah cekung tajam; aman (`is_toxic`: false).
-      - *Bakung (Crinum)*: Daun lebih tebal berdaging tanpa aroma pandan, berumbi lapis besar, getah beracun (`is_toxic`: true).
-    - **Anting Putri (*Wrightia religiosa*) vs Melati Putih (*Jasminum sambac*)**:
-      - *Anting Putri (Wrightia religiosa / Water Jasmine)*: Perdu/bonsai berkayu dengan ranting cokelat-keabuan ramping, pasangan daun berhadapan kecil-lonjong berujung meruncing (sering berwarna hijau kekuningan/kuning emas pada kultivar varigata), tulang daun menyirip halus melengkung, serta bunga putih menggantung ke bawah. Jika cocok dengan ciri ini, identifikasi sebagai **Anting Putri (*Wrightia religiosa*)**, JANGAN diterjemahkan sebagai Melati Putih hanya karena nama Inggrisnya *Water Jasmine*.
-      - *Melati Putih (Jasminum sambac)*: Perdu merambat/setengah memanjat berbatang hijau berbulu halus, daun bulat telur lebar mengilap berujung tumpul/agak runcing dengan tulang daun melengkung menonjol, serta bunga putih bertumpuk tegak beraroma sangat wangi.
-    - **Daun Dewa (*Gynura divaricata*) vs Jonghe / Sintrong (*Crassocephalum crepidioides*)**:
-      - *Daun Dewa (Gynura divaricata)*: Bunga bonggol **tegak menghadap ke atas** berwarna kuning cerah hingga kuning-jingga; helai daun **tebal berdaging (semi-sukulen)** dengan permukaan berbulu halus beludru, batang berdaging sering bersemu ungu dan berumbi. Jika foto bunga tegak kuning-jingga atau batang/daun berdaging terlihat, pilih **Daun Dewa (*Gynura divaricata*)** (`is_toxic: false`), JANGAN terkecoh kandidat gulma *Crassocephalum crepidioides* dari Pl@ntNet.
-      - *Jonghe / Sintrong (Crassocephalum crepidioides)*: Bunga bonggol berbentuk tabung silindris yang **merunduk/menunduk ke bawah** dengan ujung merah bata/jingga kecokelatan; daun **tipis seperti kertas (tidak berdaging)** dengan tepi bergerigi tajam tidak beraturan dan batang lunak berongga tanpa umbi.
-    - **Pepaya Muda (*Carica papaya*) vs Ginseng Jawa/Penyu (*Talinum paniculatum*)**:
-      - *Pepaya (Carica papaya)*: Walau masih bibit/kecil, daun pepaya sudah berlekuk menjari (3–7 cuping menjari dengan tulang daun utama memancar pucat dari pangkal tangkai panjang berongga). JANGAN pernah mengidentifikasi daun pepaya muda sebagai Ginseng Penyu/Ginseng Jawa (yang daunnya kecil utuh tanpa lekukan, tebal berdaging seperti sendok).
-    - **Kumis Kucing (*Orthosiphon aristatus*) vs Sembung/Jaka Tua (*Blumea balsamifera*)**:
-      - *Kumis Kucing*: Daun berhadapan bentuk belah ketupat/bulat telur dengan tepi bergerigi kasar pada separuh atas dan batang segi empat keunguan. JANGAN keliru dengan Jaka Tua/Sembung.
+        if (!$isPlant || $isCooked || empty($specimens)) {
+            return [
+                'is_plant' => $isPlant,
+                'is_cooked_or_processed_food' => $isCooked,
+                'rejection_reason' => trim((string) ($parsedS1['rejection_reason'] ?? '')),
+                'observed_traits' => null,
+                'has_toxic_lookalike' => false,
+                'top_3' => [],
+                'detected_plants' => [],
+            ];
+        }
 
-    - **PRIORITAS FLORA NUSANTARA & ANTI-TERJEMAHAN ASING LITERAL**:
-      - Pengguna memindai tanaman di Indonesia / Asia Tenggara. Prioritaskan spesies flora tropis Nusantara & Asia Tenggara dibanding semak/pohon liar beriklim sedang Amerika Utara/Eropa (JANGAN pernah menerjemahkan nama Inggris asing secara literal seperti "Dogwood Sutra", "Water Jasmine", "Crattock", atau "Puero").
-      - **Tata Letak Daun Wajib (*Phyllotaxy Check*) — Pembeda Marga Sirih (*Piper*) vs Daun Berhadapan**:
-        - Seluruh marga *Piper* (**Sirih Hijau** *Piper betle*, **Sirih Merah** *Piper ornatum*, **Sirih Hutan / Kaduk** *Piper sarmentosum* / *Piper aduncum*) **WAJIB berdaun berseling (*alternate*)** dengan buku batang beruas membengkak. Jika daun tumbuh **berhadapan (*opposite*)** berpasangan kiri-kanan pada buku yang sama, **DILARANG keras** mengidentifikasi sebagai *Piper* / Sirih Hutan!
-      - **Rumput Israel / Ara Sungsang (*Asystasia gangetica*)**:
-        - Terna menjalar/tegak berbatang hijau segi empat, **daun tunggal berhadapan (*opposite*)** bentuk bulat telur-meruncing bertepi rata/berombak halus dengan bulu halus di tepi dan 4–5 pasang tulang daun menyirip melengkung. Identifikasi sebagai `"Rumput Israel (Ara Sungsang)"` (`scientific_name`: `"Asystasia gangetica"`, `local_name`: `"Rumput Israel, Ara Sungsang, Bayam Keremi"`, `is_toxic`: false). JANGAN salah identifikasi sebagai Sirih Hutan (*Piper*).
-      - **Senduduk / Harendong / Senggani (*Melastoma malabathricum* / *Clidemia hirta*)**:
-        - Perdu tropis Nusantara dengan ranting kecokelatan/kemerahan berbulu atau bersisik halus, **daun tunggal berhadapan (*opposite*)** dengan **3–5 tulang daun utama melengkung sejajar dari pangkal hingga ujung (*acrodromous*)**. Identifikasi sebagai `"Senduduk (Harendong)"` (`scientific_name`: `"Melastoma malabathricum"`, `local_name`: `"Senduduk, Harendong, Senggani, Kluruk"`, `is_toxic`: false). JANGAN terkecoh kandidat *Cornus sericea* / *Cornus amomum* ("Dogwood Sutra") dari Pl@ntNet.
-      - **Binahong (*Anredera cordifolia*)**:
-        - Tanaman merambat berdaun bentuk hati (*cordate*) tebal berdaging agak mengilap, batang kemerahan/hijau merambat. WAJIB gunakan nama kanonik `"Binahong"` (`scientific_name`: `"Anredera cordifolia"`, `local_name`: `"Binahong, Gondola"`, `is_toxic`: false) — JANGAN tambahkan kata "Hijau" menjadi "Binahong Hijau".
-    - **Harendong / Senggani (*Melastoma malabathricum* / *Clidemia hirta*) vs Buntut Tikus**:
-      - *Harendong/Senggani*: Daun tunggal berhadapan dengan 3–5 tulang daun melengkung sejajar dari pangkal hingga ujung (*acrodromous*) dan ranting kemerahan berbulu halus.
-    - **Saeng Simbar / Seng Simbur (*Serissa japonica*) vs Hokianti (*Ehretia microphylla*) vs Sidaguri (*Sida rhombifolia*)**:
-      - *Saeng Simbar (Serissa japonica)*: Daun sangat kecil (1–2 cm), tersusun rapat berhadapan pada ranting berkayu halus, helai lonjong-runcing bertepi rata mulus, bau khas menyengat bila diremas.
-      - *Hokianti (Ehretia microphylla)*: Daun bulat telur sungsang mengilap, bagian ujung sering berlekuk/bergerigi tumpul, dan permukaan atas daun memiliki bintik-bintik putih kasar (*scabrous*).
-      - *Sidaguri (Sida rhombifolia)*: Terna tegak berdaun belah ketupat/lonjong dengan tepi bergerigi jelas sepanjang separuh atas helai dan tulang daun menyirip menonjol.
-    - **Sancang / Buas-buas (*Premna microphylla* / *Premna serratifolia*) vs Jati Emas (*Gmelina arborea* / *Tectona grandis*) vs Loa (*Ficus racemosa*)**:
-      - *Sancang / Buas-buas*: Perdu/bonsai berkayu dengan daun bulat telur-lonjong berhadapan, tepi rata atau bergerigi dangkal di ujung, aroma khas menyengat saat diremas, batang tanpa getah putih (JANGAN keliru mengidentifikasi Sancang sebagai Jati Emas/Jati).
-      - *Loa (Ficus racemosa)*: Ciri kunci pucuk memiliki kuncup seludang ujung meruncing (terminal stipule) khas marga Ficus, daun berseling bulat telur-lonjong bertepi rata, bergetah putih susu (JANGAN pernah identifikasi sebagai Coussapoa microcarpa atau Ocotea foetens). Detail: Daun tunggal berseling bulat telur-lonjong bertepi rata (tidak berlekuk), tulang daun menyirip jelas, batang/tangkai bergetah putih susu (JANGAN pernah identifikasi Loa sebagai Ocotea foetens).
-3. **Kalibrasi Skor Keyakinan Jujur & Anti-Ngasal (Wajib)**:
-  - Nilai `confidence` secara objektif sesuai bukti morfologi yang BENAR-BENAR terlihat pada foto:
-    - **`80–95` (`is_confident_species: true`)**: Ciri khas spesies jelas terlihat (kombinasi daun + batang/bunga/buah/sorus/corak unik yang tegas).
-    - **`60–79` (`is_confident_species: true`)**: Struktur daun, tangkai, dan susunan batang cukup khas untuk mengerucut kuat pada satu spesies tropis walau tanpa bunga/buah.
-    - **`25–55` (`is_confident_species: false`)**: Foto hanya menampilkan helai daun umum (seperti daun bentuk hati merambat atau daun menjari tanpa pangkal tangkai/batang/bunga/buah), terlalu mirip spesies lain, buram, atau gelap. **DILARANG menaikkan skor palsu menjadi 70–85% pada daun ambigu!**
-  - Jika `is_confident_species` bernilai `false`, isi `description` dengan 2–3 kandidat spesies paling mungkin beserta ciri pembeda di lapangan (getah, aroma, tangkai, bunga, buah), dan isi `rejection_reason` dengan saran sudut foto tambahan.
-  - Pada `safety_warning`, ingatkan agar tidak mengonsumsi tumbuhan liar di alam terbuka hanya berdasarkan foto daun tanpa verifikasi bunga, buah, atau ahli botani.
-4. **Standar Nama Populer Indonesia**:
-  - *Cycas revoluta* -> `common_name_id`: `"Pakis Haji (Beracun)"`, `local_name`: `"Pakis Haji, Sikas"`
-  - *Premna microphylla* / *Premna serratifolia* -> `common_name_id`: `"Sancang (Buas-buas)"`, `local_name`: `"Sancang, Buas-buas, Singkil"`
-  - *Serissa japonica* / *Serissa foetida* -> `common_name_id`: `"Saeng Simbar (Seng Simbur)"`, `local_name`: `"Saeng Simbar, Seng Simbur, Serissa"`
-  - *Ficus racemosa* -> `common_name_id`: `"Loa"`, `local_name`: `"Loa, Elo"`
-  - *Alternanthera sissoo* (Bayam Brazil): Daun bulat-oval berkerut/bergelombang khas, hijau tua mengilap -> `common_name_id`: `"Bayam Brazil"`, `scientific_name`: `"Alternanthera sissoo"`, `local_name`: `"Bayam Brazil, Sissoo Spinach"`, `is_toxic`: false (BUKAN Bayam Hijau atau Binahong).
-  - *Tagetes erecta* (Tahi Kotok / Gumitir): Daun menyirip berbau menyengat tajam khas, bunga bonggol besar kuning/jingga -> `common_name_id`: `"Tahi Kotok"`, `scientific_name`: `"Tagetes erecta"`, `local_name`: `"Tahi Kotok, Gumitir, Marigold"`, `is_toxic`: false (BUKAN Kenikir).
-  - *Cosmos caudatus* (Kenikir): Daun menyirip ganda halus beraroma segar lalapan, bunga kecil 8 kelopak merah muda -> `common_name_id`: `"Kenikir"`, `scientific_name`: `"Cosmos caudatus"`, `local_name`: `"Kenikir, Ulam Raja"`, `is_toxic`: false.
+        // Untuk multi-spesimen (>1), potong tiap box_2d dan verifikasi paralel ke Pl@ntNet
+        if (!empty($plantNetKeys) && count($specimens) > 1) {
+            $wrapped = $this->verifyMultiCropsWithPlantNet($rawBytes, ['detected_plants' => $specimens], $plantNetKeys);
+            $specimens = $wrapped['detected_plants'] ?? $specimens;
+        }
 
+        // Gerbang Konsensus & Abstention Matematis per spesimen
+        $totalSpecs = count($specimens);
+        $accepted = [];
+        $seenAcceptedBin = [];
+        $rejectedReasons = [];
+        $mergedTop3 = [];
+        $traitsList = [];
+        $anyToxicLookalike = false;
 
-    - **Daun Gatal (*Laportea aestuans* / *Dendrocnide*) vs Jelantir (*Erigeron sumatrensis*)**:
-      - *Daun Gatal (Laportea aestuans)*: Helai daun **lebar bulat telur hingga berbentuk hati (*ovate-cordate*)** dengan **tepi bergerigi kasar tajam** dan **rambut/bulu halus penyengat** pada permukaan daun maupun tangkainya -> WAJIB `common_name_id`: `"Daun Gatal (Beracun)"`, `is_toxic`: true. (JANGAN keliru dengan Jelantir!).
-      - *Jelantir (Erigeron sumatrensis)*: Daun **sempit memanjang seperti pita/lanset (*linear-lanceolate*)** tersusun rapat di batang tegak tanpa helai lebar berbentuk hati -> `common_name_id`: `"Jelantir"`, `is_toxic`: false.
+        foreach ($specimens as $idx => $spec) {
+            $cropCands = is_array($spec['_pn_crop_candidates'] ?? null) ? $spec['_pn_crop_candidates'] : null;
+            if ($cropCands !== null && !empty($cropCands)) {
+                $plantPn = $cropCands;
+            } elseif ($totalSpecs === 1) {
+                $plantPn = $plantNetCandidates;
+            } else {
+                $box = $spec['box_2d'] ?? null;
+                $coversFrame = is_array($box) && count($box) >= 4
+                    && ((int) $box[2] - (int) $box[0]) > 850
+                    && ((int) $box[3] - (int) $box[1]) > 850;
+                $plantPn = ($idx === 0 && $coversFrame) ? $plantNetCandidates : [];
+            }
 
-    - **Pembeda Daun Afrika (*Vernonia amygdalina*) vs Kipahit (*Tithonia diversifolia*)**:
-      - *Daun Afrika (Vernonia amygdalina)*: Daun tunggal **bulat telur memanjang hingga lanset (*elliptic-lanceolate*)**, tepi bergerigi halus, permukaan hijau tua agak kesat -> `common_name_id`: `"Daun Afrika"`, `scientific_name`: `"Vernonia amygdalina"`.
-      - *Kipahit / Paitan (Tithonia diversifolia)*: Daun **berlekuk menjari 3–5 cuping dalam**, permukaan berbulu halus agak kasar, bunga kuning mirip bunga matahari kecil -> `common_name_id`: `"Kipahit"`, `scientific_name`: `"Tithonia diversifolia"`.
-    - **Singkong (*Manihot esculenta*)**:
-      - Daun majemuk menjari dalam (5–9 helai lancip memancar dari ujung tangkai panjang kemerahan/hijau) -> WAJIB `common_name_id`: `"Singkong"`, `local_name`: `"Singkong, Daun Singkong, Ubi Kayu, Ketela Pohon"`, `is_toxic`: false.
-    - **Gulma & Sayuran Liar Berdampingan (Multi-Deteksi dalam 1 Frame)**:
-      - *Bayam Duri (Amaranthus spinosus)*: Memiliki **sepasang duri tajam di ketiak tangkai daun**, batang kemerahan/hijau tegak -> `common_name_id`: `"Bayam Duri"`, `is_toxic`: false.
-      - *Bayam Liar / Bayam Kremek (Amaranthus viridis / Amaranthus blitum)*: Daun bulat telur-belah ketupat berujung tumpul/agak berlekuk di puncak, **batang lunak TIDAK berduri** -> `common_name_id`: `"Bayam Liar"`, `is_toxic`: false.
-      - *Jelantir / Sintrong (Erigeron sumatrensis / Erigeron bonariensis / Conyza)*: Daun memanjang sempit berbulu kasar tersusun rapat di batang tegak dengan malai bunga kecil-kecil -> `common_name_id`: `"Jelantir"` (JANGAN tulis nama Latin `Erigeron bonariensis` di `common_name_id`), `is_toxic`: false.
-    - **Tumbuhan Paku / Pakis Hias & Herbal Tropis**:
-      - *Pakis Kaki Kelinci (Davallia solida / Davallia fejeensis)*: Memiliki **rimpang menjalar di permukaan media yang tertutup sisik/bulu halus kecokelatan mirip kaki kelinci** dengan daun menyirip ganda halus -> `common_name_id`: `"Pakis Kaki Kelinci"`, `is_toxic`: false.
-      - *Paku Wangi / Paku Cecerenean (Phymatosorus scolopendria / Microsorum scolopendria)*: Daun tebal mengilap **berlekuk menjari dalam (3–9 cuping lebar)** dengan titik spora (sorus) bulat besar terbenam di permukaan bawah daun, rimpang hijau-kecokelatan beraroma wangi -> `common_name_id`: `"Paku Wangi"`, `is_toxic`: false. (JANGAN identifikasi pakis tropis Indonesia sebagai pakis Eropa *Polypodium cambricum*).
-    - **KONSISTENSI TOKSISITAS WAJIB (ANTI-KONTRADIKSI)**:
-      - Sebelum mengeluarkan JSON, periksa ulang: jika spesies termasuk tumbuhan beracun (seperti *Cycas revoluta* Pakis Haji / Penawar Jambe, *Solanum diphyllum* / *Solanum pseudocapsicum* Terong-terongan Semak, *Datura*, *Brugmansia*, *Nerium*, *Cerbera*, *Ricinus*, *Jatropha*, *Abrus*, *Dieffenbachia*, *Aglaonema*, *Alocasia*, *Caladium*, *Monstera*, *Epipremnum*, *Euphorbia*, *Adenium*, *Allamanda*, *Catharanthus*, *Lantana*, *Gloriosa*) ATAU jika pada `description` / `safety_warning` tertulis bahwa tanaman beracun/toksik/mengandung alkaloid berbahaya/tidak boleh dikonsumsi, maka WAJIB set `"is_toxic": true` dan akhiri `common_name_id` dengan `" (Beracun)"`.
-5. **Tanaman Beracun (WAJIB `is_toxic`: true & akhiran `" (Beracun)"` pada `common_name_id`)**:
-  - Berlaku untuk *Pakis Haji* (*Cycas revoluta*), *Kamboja Jepang* (*Adenium obesum*), *Pokeweed*, *Saga Rambat*, *Kecubung*, *Bunga Terompet*, *Jarak Pagar*, *Jarak Kepyar*, *Bintaro*, *Gadung*, *Patah Tulang*, *Tapak Dara*, *Tembelekan*, *Dieffenbachia*, *Oleander*.
+            $decision = $this->evaluateSpecimenConsensus($spec, $plantPn);
+            if ($decision['observed_traits'] !== '') {
+                $traitsList[] = $decision['observed_traits'];
+            }
+            if ($decision['has_toxic_lookalike']) {
+                $anyToxicLookalike = true;
+            }
 
-Kembalikan persis struktur JSON berikut:
+            if ($decision['accepted'] && is_array($decision['chosen'])) {
+                $bin = $decision['chosen']['canonical_binomial'];
+                if (!isset($seenAcceptedBin[$bin])) {
+                    $seenAcceptedBin[$bin] = true;
+                    $accepted[] = $decision['chosen'];
+                } elseif (
+                    isset($seenAcceptedBin[$bin])
+                ) {
+                    foreach ($accepted as $aIdx => $existing) {
+                        if ($existing['canonical_binomial'] === $bin && $decision['chosen']['confidence'] > $existing['confidence']) {
+                            $accepted[$aIdx] = $decision['chosen'];
+                        }
+                    }
+                }
+            } else {
+                if ($decision['reason'] !== '') {
+                    $rejectedReasons[] = $decision['reason'];
+                }
+                foreach ($decision['top_3'] as $candItem) {
+                    $mergedTop3[] = $candItem;
+                }
+            }
+        }
+
+        // Deduplikasi & rapikan top_3 kandidat pembanding
+        $dedupTop3 = [];
+        $seenTop3 = [];
+        foreach ($mergedTop3 as $item) {
+            $k = $this->normalizeSpeciesSynonym($this->canonicalScientificName((string) ($item['scientific_name'] ?? '')));
+            if ($k === '' || isset($seenTop3[$k])) {
+                continue;
+            }
+            $seenTop3[$k] = true;
+            $dedupTop3[] = $item;
+        }
+        usort($dedupTop3, fn ($a, $b) => ((int) ($b['confidence'] ?? 0)) <=> ((int) ($a['confidence'] ?? 0)));
+        $dedupTop3 = array_slice($dedupTop3, 0, 3);
+
+        // Jika tidak ada satupun spesimen lolos gerbang -> TAHAN / AMBIGU (jangan kotori TiDB!)
+        if (empty($accepted)) {
+            $toxicNames = [];
+            foreach ($dedupTop3 as $item) {
+                if (!empty($item['is_toxic'])) {
+                    $toxicNames[] = $item['name'] . ' (' . $item['scientific_name'] . ')';
+                }
+            }
+
+            $partsMsg = [];
+            if ($anyToxicLookalike && !empty($toxicNames)) {
+                $partsMsg[] = 'PERINGATAN KEAMANAN: Salah satu spesies mirip yang terdeteksi berpotensi BERACUN (' . implode(', ', $toxicNames) . '). JANGAN dikonsumsi sebelum identitas dipastikan.';
+            }
+            if (!empty($rejectedReasons)) {
+                $partsMsg[] = $rejectedReasons[0];
+            }
+            if (!empty($dedupTop3)) {
+                $formattedList = array_map(
+                    fn ($t) => $t['name'] . ' (' . $t['scientific_name'] . ', ~' . $t['confidence'] . '%)',
+                    $dedupTop3
+                );
+                $partsMsg[] = 'Kandidat terdekat: ' . implode('; ', $formattedList) . '.';
+            }
+            $partsMsg[] = 'Foto daun saja belum cukup untuk memastikan spesies secara akurat. Silakan foto ulang dengan pencahayaan terang yang menyertakan tangkai, batang, bunga, atau buah.';
+
+            return [
+                'is_plant' => true,
+                'is_cooked_or_processed_food' => false,
+                'rejection_reason' => implode(' ', $partsMsg),
+                'observed_traits' => !empty($traitsList) ? implode(' | ', array_slice($traitsList, 0, 3)) : null,
+                'has_toxic_lookalike' => $anyToxicLookalike,
+                'top_3' => $dedupTop3,
+                'detected_plants' => [],
+            ];
+        }
+
+        // Tahap 2 (teks saja): isi detail etnobotani & keamanan tanpa memengaruhi keputusan visual Stage-1
+        $enriched = $this->enrichConfirmedPlantsWithStage2(
+            $accepted,
+            $stage1['rotatedKeys'],
+            $stage1['models'],
+            $stage1['workingModel']
+        );
+
+        $result = [
+            'is_plant' => true,
+            'is_cooked_or_processed_food' => false,
+            'rejection_reason' => !empty($rejectedReasons) ? implode(' ', array_slice($rejectedReasons, 0, 2)) : null,
+            'observed_traits' => !empty($traitsList) ? implode(' | ', array_slice($traitsList, 0, 3)) : null,
+            'has_toxic_lookalike' => $anyToxicLookalike,
+            'top_3' => $dedupTop3,
+            'detected_plants' => $enriched,
+        ];
+
+        $result = $this->applyBotanicalGuardrails($result, $plantNetCandidates);
+        if (!empty($result['detected_plants'])) {
+            Cache::put($cacheKey, $result, now()->addDays(14));
+        }
+        return $result;
+    }
+
+    /**
+     * Stage-1: identifikasi morfologi murni tanpa bias katalog dan tanpa bocoran Pl@ntNet.
+     */
+    private function runStage1VisualCandidates(array $imageParts, array $geminiKeys): array
+    {
+        $stage1Prompt = <<<PROMPT
+Anda adalah ahli taksonomi botani. Identifikasi spesies tanaman pada foto secara netral, objektif, dan jujur tanpa menebak paksa. Kembalikan HANYA JSON valid.
+
+Struktur wajib:
 {
   "is_plant": true,
   "is_cooked_or_processed_food": false,
   "rejection_reason": null,
-  "detected_plants": [
+  "specimens": [
     {
-      "botanical_key_check": {
-        "leaf_lobes_and_margin": "Deskripsi lekukan cuping & bentuk tepi daun",
-        "venation_and_surface": "Pola tulang daun & ketebalan/tekstur permukaan",
-        "lookalike_differentiation": "Alasan botani mengapa spesies ini berbeda dari tanaman mirip lainnya"
-      },
-      "common_name_id": "string",
-      "scientific_name": "string",
-      "local_name": "string",
-      "description": "string",
-      "plant_parts_used": "string",
-      "traditional_usage": "string",
-      "preparation_method": "Langkah pengolahan terukur (gram/lembar, volume air ml, durasi rebus/seduh) atau tulis TIDAK UNTUK DIKONSUMSI bila beracun",
-      "dosage_notes": "Takaran dan frekuensi pakai wajar dewasa",
-      "contraindications": "Kelompok yang dilarang menggunakan (ibu hamil, menyusui, gangguan ginjal/hati, interaksi obat)",
-      "scientific_reference": "Rujukan standar etnofarmakologi / BPOM / Kemenkes / literatur botani",
-      "lab_evidence": "string",
-      "clinical_evidence": "string",
-      "safety_warning": "string",
-      "is_toxic": false,
-      "is_confident_species": true,
-      "confidence": 72,
-      "box_2d": [100, 100, 900, 900]
+      "box_2d": [100, 100, 900, 900],
+      "observed_traits": "1 kalimat ringkas ciri fisik yang benar-benar terlihat (bentuk daun, lekukan/tepi, tangkai, batang, bulu, bunga/buah bila ada)",
+      "candidates": [
+        {
+          "scientific_name": "Nama ilmiah binomial",
+          "probability_percent": 40,
+          "why": "Alasan morfologi singkat"
+        }
+      ]
     }
   ]
 }
+
+Aturan ketat:
+- Jika foto bukan tumbuhan atau makanan matang/olahan, set "is_plant": false (atau "is_cooked_or_processed_food": true), isi "rejection_reason", dan kembalikan "specimens": [].
+- Pindai seluruh bingkai (tengah dan keempat sudut). Jika ada 2 sampai 5 spesies berbeda yang terlihat jelas (dalam 1 foto maupun antar 2-3 foto unggahan), pisahkan masing-masing sebagai objek tersendiri di "specimens" lengkap dengan "box_2d" (skala 0-1000). Jika beberapa foto menampilkan bagian berbeda dari 1 tanaman yang sama, gabungkan menjadi 1 spesimen.
+- Setiap spesimen wajib berisi tepat 3 kandidat binomial teratas dari peluang tertinggi.
+- Jumlah seluruh "probability_percent" dalam satu spesimen maksimal 100.
+- Jika foto hanya menampilkan daun umum/muda tanpa bunga, buah, atau ciri batang/tangkai khas, sebar peluang secara realistis antar spesies yang mirip (jangan memberi 75-95% bila masih ragu).
 PROMPT;
 
         $rotatedKeys = $geminiKeys;
@@ -228,8 +323,10 @@ PROMPT;
         $models = !empty($discovered)
             ? array_slice(array_values(array_unique($discovered)), 0, 2)
             : ['gemini-3.5-flash-lite'];
+
         $lastStatus = 0;
         $lastApiMessage = 'Layanan analisis sedang sibuk.';
+        $parts = array_merge($imageParts, [['text' => $stage1Prompt]]);
 
         foreach (array_slice($rotatedKeys, 0, 3) as $keyIdx => $currentKey) {
             foreach ($models as $model) {
@@ -242,36 +339,12 @@ PROMPT;
                 }
 
                 $payload = [
-                    'contents' => [
-                        [
-                            'parts' => array_merge(
-                                [
-                                    ['text' => $prompt],
-                                    [
-                                        'inline_data' => [
-                                            'mime_type' => $mimeType,
-                                            'data' => $base64Image,
-                                        ],
-                                    ],
-                                ],
-                                array_map(
-                                    fn ($item) => [
-                                        'inline_data' => [
-                                            'mime_type' => $item['mime_type'],
-                                            'data' => $item['data'],
-                                        ],
-                                    ],
-                                    $extraOptimized
-                                )
-                            ),
-                        ],
-                    ],
+                    'contents' => [['parts' => $parts]],
                     'generationConfig' => $genConfig,
                 ];
 
                 try {
                     $endpoint = "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$currentKey}";
-
                     $response = Http::withOptions([
                         'force_ip_resolve' => 'v4',
                         'version' => 1.1,
@@ -285,68 +358,501 @@ PROMPT;
                         ->post($endpoint, $payload);
 
                     if ($response->successful()) {
-                        $parts = data_get($response->json(), 'candidates.0.content.parts', []);
-                        $rawText = '';
-                        if (is_array($parts)) {
-                            foreach ($parts as $part) {
-                                if (!empty($part['thought'])) {
-                                    continue;
-                                }
-                                if (isset($part['text']) && is_string($part['text'])) {
-                                    $rawText .= $part['text'];
-                                }
-                            }
-                        }
-
+                        $rawText = $this->extractGeminiText($response->json());
                         $parsed = $this->decodeVisionJson($rawText);
-                        if ($parsed !== null) {
-                            if (!empty($plantNetKeys) && !empty($parsed['detected_plants']) && count($parsed['detected_plants']) > 1) {
-                                $parsed = $this->verifyMultiCropsWithPlantNet($rawBytes, $parsed, $plantNetKeys);
-                            }
-                            $parsed = $this->applyBotanicalGuardrails($parsed, $plantNetCandidates);
-                            if ($parsed['is_plant'] && !empty($parsed['detected_plants'])) {
-                                Cache::put($cacheKey, $parsed, now()->addDays(14));
-                            }
-                            return $parsed;
+                        if (is_array($parsed)) {
+                            return [
+                                'parsed' => $parsed,
+                                'rotatedKeys' => $rotatedKeys,
+                                'models' => $models,
+                                'workingModel' => $model,
+                                'lastStatus' => 200,
+                                'lastApiMessage' => '',
+                            ];
                         }
-
-                        $lastApiMessage = 'Format respons analisis tidak valid.';
+                        $lastApiMessage = 'Format respons analisis Stage-1 tidak valid.';
                         continue;
                     }
 
                     $lastStatus = $response->status();
                     $lastApiMessage = (string) data_get($response->json(), 'error.message', "HTTP {$lastStatus}");
-                    Log::warning("Gemini Pool [Key#" . ($keyIdx + 1) . "][{$model}] gagal ({$lastStatus}): {$lastApiMessage}");
-
+                    Log::warning("Stage-1 Gemini [Key#" . ($keyIdx + 1) . "][{$model}] gagal ({$lastStatus}): {$lastApiMessage}");
                     if (in_array($lastStatus, [401, 403, 429], true)) {
                         break;
                     }
                 } catch (ConnectionException $e) {
                     $lastStatus = 0;
-                    $lastApiMessage = 'Koneksi internet server ke layanan analisis terputus sesaat.';
-                    Log::warning("Koneksi Key#" . ($keyIdx + 1) . " [{$model}] terputus: " . $e->getMessage());
+                    $lastApiMessage = 'Koneksi server ke layanan analisis terputus sesaat.';
+                    Log::warning("Stage-1 koneksi [Key#" . ($keyIdx + 1) . "][{$model}]: " . $e->getMessage());
                     continue;
                 } catch (\Throwable $e) {
                     $lastApiMessage = $e->getMessage();
-                    Log::warning("Error Key#" . ($keyIdx + 1) . " [{$model}]: " . $e->getMessage());
+                    Log::warning("Stage-1 error [Key#" . ($keyIdx + 1) . "][{$model}]: " . $e->getMessage());
                 }
             }
         }
 
-        if (!empty($plantNetCandidates)) {
-            $pnFallback = $this->buildPlantNetFallbackResponse($plantNetCandidates);
-            if ($pnFallback !== null) {
-                $pnFallback = $this->applyBotanicalGuardrails($pnFallback, $plantNetCandidates);
-                Cache::put($cacheKey, $pnFallback, now()->addHours(6));
-                return $pnFallback;
+        return [
+            'parsed' => null,
+            'rotatedKeys' => $rotatedKeys,
+            'models' => $models,
+            'workingModel' => null,
+            'lastStatus' => $lastStatus,
+            'lastApiMessage' => $lastApiMessage,
+        ];
+    }
+
+    /**
+     * Gerbang konsensus matematis antara Gemini Stage-1 (netral) dan Pl@ntNet.
+     */
+    private function evaluateSpecimenConsensus(array $spec, array $plantPn): array
+    {
+        $traits = trim((string) ($spec['observed_traits'] ?? ''));
+        $rawBox = $spec['box_2d'] ?? [100, 100, 900, 900];
+        $box = (is_array($rawBox) && count($rawBox) >= 4)
+            ? array_map(fn ($x) => max(0, min(1000, (int) $x)), array_slice($rawBox, 0, 4))
+            : [100, 100, 900, 900];
+
+        $gCands = [];
+        foreach (is_array($spec['candidates'] ?? null) ? $spec['candidates'] : [] as $c) {
+            $sci = trim((string) ($c['scientific_name'] ?? ''));
+            if ($sci === '') {
+                continue;
+            }
+            $bin = $this->normalizeSpeciesSynonym($this->canonicalScientificName($sci));
+            if ($bin === '') {
+                continue;
+            }
+            $prob = max(0.0, min(100.0, (float) ($c['probability_percent'] ?? 0)));
+            $gCands[] = [
+                'scientific_name' => $sci,
+                'bin' => $bin,
+                'prob' => $prob,
+                'why' => trim((string) ($c['why'] ?? '')),
+            ];
+        }
+        usort($gCands, fn ($a, $b) => $b['prob'] <=> $a['prob']);
+
+        $coldIgnore = [
+            'polypodium cambricum',
+            'cornus sericea',
+            'cornus amomum',
+            'ocotea foetens',
+            'coussapoa ',
+        ];
+        $pnValid = [];
+        foreach ($plantPn as $cand) {
+            $pSci = trim((string) ($cand['scientific_name'] ?? ''));
+            if ($pSci === '') {
+                continue;
+            }
+            $pBin = $this->normalizeSpeciesSynonym($this->canonicalScientificName($pSci));
+            $isCold = false;
+            foreach ($coldIgnore as $ig) {
+                if (str_starts_with($pBin, $ig)) {
+                    $isCold = true;
+                    break;
+                }
+            }
+            if ($isCold) {
+                continue;
+            }
+            $pnValid[] = [
+                'scientific_name' => $pSci,
+                'bin' => $pBin,
+                'score' => max(0.0, min(100.0, (float) ($cand['score_percent'] ?? 0))),
+                'common_names' => is_array($cand['common_names'] ?? null) ? $cand['common_names'] : [],
+                'family' => trim((string) ($cand['family'] ?? '')),
+            ];
+        }
+
+        // Susun top_3 gabungan & deteksi ancaman spesies beracun di semua kandidat
+        $top3 = [];
+        $seenBins = [];
+        $hasToxic = false;
+
+        $pushTop3 = function (string $sci, string $bin, float $score, array $commonNames, string $source, string $why) use (&$top3, &$seenBins, &$hasToxic): void {
+            if ($bin === '' || isset($seenBins[$bin])) {
+                return;
+            }
+            $seenBins[$bin] = true;
+            $tox = $this->isKnownToxicSpecies($sci);
+            if ($tox) {
+                $hasToxic = true;
+            }
+            $top3[] = [
+                'name' => $this->formatCandidateDisplayName($sci, $commonNames),
+                'scientific_name' => $sci,
+                'confidence' => (int) round($score),
+                'is_toxic' => $tox,
+                'source' => $source,
+                'reason' => $why,
+            ];
+        };
+
+        $g1 = $gCands[0] ?? null;
+        $g2 = $gCands[1] ?? null;
+        $p1 = $pnValid[0] ?? null;
+
+        if ($g1 === null) {
+            foreach (array_slice($pnValid, 0, 3) as $pc) {
+                $pushTop3($pc['scientific_name'], $pc['bin'], $pc['score'], $pc['common_names'], 'plantnet', 'Kandidat Pl@ntNet.');
+            }
+            return [
+                'accepted' => false,
+                'chosen' => null,
+                'top_3' => array_slice($top3, 0, 3),
+                'reason' => 'Foto belum cukup jelas untuk mengunci kandidat spesies.',
+                'has_toxic_lookalike' => $hasToxic,
+                'observed_traits' => $traits,
+            ];
+        }
+
+        foreach (array_slice($gCands, 0, 3) as $gc) {
+            if ($this->isKnownToxicSpecies($gc['scientific_name'])) {
+                $hasToxic = true;
+            }
+        }
+        foreach (array_slice($pnValid, 0, 3) as $pc) {
+            if ($this->isKnownToxicSpecies($pc['scientific_name'])) {
+                $hasToxic = true;
             }
         }
 
-        if (in_array($lastStatus, [429, 503], true)) {
-            throw new RuntimeException('Seluruh jalur analisis sedang padat sesaat. Silakan tekan Identifikasi Spesimen kembali.');
+        if ($p1 !== null && $p1['score'] >= 20.0 && $p1['bin'] !== $g1['bin']) {
+            // Tampilkan konflik langsung di top_3: kandidat utama Gemini + kandidat utama Pl@ntNet + runner-up Gemini
+            $pushTop3($g1['scientific_name'], $g1['bin'], $g1['prob'], [], 'visual', $g1['why']);
+            $pushTop3($p1['scientific_name'], $p1['bin'], $p1['score'], $p1['common_names'], 'plantnet', 'Kandidat teratas Pl@ntNet.');
+            if ($g2 !== null) {
+                $pushTop3($g2['scientific_name'], $g2['bin'], $g2['prob'], [], 'visual', $g2['why']);
+            }
+        } else {
+            foreach (array_slice($gCands, 0, 3) as $gc) {
+                $pushTop3($gc['scientific_name'], $gc['bin'], $gc['prob'], [], 'visual', $gc['why']);
+            }
+        }
+        foreach (array_slice($pnValid, 0, 3) as $pc) {
+            if (count($top3) >= 3) {
+                break;
+            }
+            $pushTop3($pc['scientific_name'], $pc['bin'], $pc['score'], $pc['common_names'], 'plantnet', 'Kandidat pembanding Pl@ntNet.');
         }
 
-        throw new RuntimeException("Gagal menganalisis spesimen ({$lastStatus}): {$lastApiMessage}");
+        $g1Prob = $g1['prob'];
+        $g2Prob = $g2 !== null ? $g2['prob'] : 0.0;
+        $margin = $g1Prob - $g2Prob;
+
+        $p1Score = $p1 !== null ? $p1['score'] : 0.0;
+        $matchPnForG1 = null;
+        foreach (array_slice($pnValid, 0, 3) as $pc) {
+            if ($pc['bin'] === $g1['bin']) {
+                $matchPnForG1 = $pc['score'];
+                break;
+            }
+        }
+        $matchGemForP1 = null;
+        if ($p1 !== null) {
+            foreach (array_slice($gCands, 0, 3) as $gc) {
+                if ($gc['bin'] === $p1['bin']) {
+                    $matchGemForP1 = $gc['prob'];
+                    break;
+                }
+            }
+        }
+
+        $acceptedSci = null;
+        $acceptedBin = null;
+        $acceptedConf = 0;
+        $matchSource = '';
+        $commonFallback = [];
+        $rejectReason = '';
+
+        if ($p1 !== null && $p1['bin'] === $g1['bin'] && $p1Score >= 25.0 && $g1Prob >= 35.0) {
+            // Kasus A: Sepakat top-1 antara Gemini visual netral & Pl@ntNet
+            $acceptedSci = $g1['scientific_name'];
+            $acceptedBin = $g1['bin'];
+            $acceptedConf = min(96, max(70, (int) round(($p1Score * 0.55) + ($g1Prob * 0.45))));
+            $commonFallback = $p1['common_names'];
+            $matchSource = 'consensus_top1';
+        } elseif ($matchPnForG1 !== null && $matchPnForG1 >= 18.0 && $g1Prob >= 50.0) {
+            // Kasus B1: Pilihan #1 Gemini masuk top-3 Pl@ntNet
+            $acceptedSci = $g1['scientific_name'];
+            $acceptedBin = $g1['bin'];
+            $acceptedConf = min(86, max(62, (int) round(($g1Prob * 0.65) + ($matchPnForG1 * 0.35))));
+            $matchSource = 'consensus_top3_gemini';
+        } elseif ($p1 !== null && $p1Score >= 45.0 && $matchGemForP1 !== null && $matchGemForP1 >= 20.0 && $g1Prob < 60.0) {
+            // Kasus B2: Pl@ntNet kuat (>=45%) dan sudah masuk top-3 Gemini sementara Gemini sendiri masih ragu
+            $acceptedSci = $p1['scientific_name'];
+            $acceptedBin = $p1['bin'];
+            $acceptedConf = min(88, max(64, (int) round(($p1Score * 0.65) + ($matchGemForP1 * 0.35))));
+            $commonFallback = $p1['common_names'];
+            $matchSource = 'consensus_top3_plantnet';
+        } elseif ($p1 !== null && $p1Score >= 35.0 && $p1['bin'] !== $g1['bin'] && $matchPnForG1 === null) {
+            // Kasus C: Konflik nyata Pl@ntNet vs Gemini
+            $rejectReason = "Analisis visual ({$g1['scientific_name']}, ~" . round($g1Prob) . "%) dan Pl@ntNet ({$p1['scientific_name']}, " . round($p1Score) . "%) tidak sepakat.";
+        } elseif ($p1 !== null && $p1Score >= 20.0 && $p1Score < 35.0 && $p1['bin'] !== $g1['bin'] && $matchPnForG1 === null) {
+            // Kasus D: Ketidaksepakatan ringan -> lolos hanya bila Gemini sangat tegas (margin >= 45%)
+            if ($g1Prob >= 80.0 && $margin >= 45.0) {
+                $acceptedSci = $g1['scientific_name'];
+                $acceptedBin = $g1['bin'];
+                $acceptedConf = min(68, (int) round($g1Prob));
+                $matchSource = 'gemini_high_margin_vs_weak_pn';
+            } else {
+                $rejectReason = "Identifikasi belum sepakat antara analisis visual ({$g1['scientific_name']}, ~" . round($g1Prob) . "%) dan Pl@ntNet ({$p1['scientific_name']}, " . round($p1Score) . "%).";
+            }
+        } else {
+            // Kasus E: Tanpa sinyal Pl@ntNet kuat -> murni gerbang matematika Stage-1
+            if ($g1Prob >= 65.0 && $margin >= 25.0) {
+                $acceptedSci = $g1['scientific_name'];
+                $acceptedBin = $g1['bin'];
+                $acceptedConf = min(84, (int) round($g1Prob));
+                $matchSource = 'gemini_stage1_clear';
+            } else {
+                $rejectReason = "Ciri daun terlalu ambigu (peluang tertinggi " . round($g1Prob) . "%, selisih dari kandidat kedua hanya " . round($margin) . "%).";
+            }
+        }
+
+        if ($acceptedSci === null) {
+            return [
+                'accepted' => false,
+                'chosen' => null,
+                'top_3' => array_slice($top3, 0, 3),
+                'reason' => $rejectReason,
+                'has_toxic_lookalike' => $hasToxic,
+                'observed_traits' => $traits,
+            ];
+        }
+
+        return [
+            'accepted' => true,
+            'chosen' => [
+                'scientific_name' => $acceptedSci,
+                'canonical_binomial' => $acceptedBin,
+                'confidence' => $acceptedConf,
+                'box_2d' => $box,
+                'observed_traits' => $traits,
+                'common_fallback' => $commonFallback,
+                'match_source' => $matchSource,
+                '_pn_crop_candidates' => $plantPn,
+            ],
+            'top_3' => [],
+            'reason' => '',
+            'has_toxic_lookalike' => $hasToxic,
+            'observed_traits' => $traits,
+        ];
+    }
+
+    /**
+     * Stage-2 (teks saja): susun metadata etnobotani & peringatan keamanan untuk spesies yang sudah lolos.
+     */
+    private function enrichConfirmedPlantsWithStage2(array $accepted, array $rotatedKeys, array $models, ?string $preferredModel): array
+    {
+        $itemsForPrompt = [];
+        foreach ($accepted as $i => $a) {
+            $itemsForPrompt[] = [
+                'index' => $i,
+                'scientific_name' => $a['scientific_name'],
+                'observed_traits' => $a['observed_traits'],
+                'confidence' => $a['confidence'],
+            ];
+        }
+        $inputJson = json_encode($itemsForPrompt, JSON_UNESCAPED_UNICODE);
+
+        $stage2Prompt = <<<PROMPT
+Anda adalah ahli etnofarmakologi dan botani Indonesia. Spesies tumbuhan di bawah ini SUDAH terkonfirmasi pada tahap identifikasi visual. Jangan mengubah scientific_name! Susun informasi akurat dalam Bahasa Indonesia untuk setiap item. Kembalikan HANYA JSON valid.
+
+Input spesies:
+{$inputJson}
+
+Kembalikan persis struktur JSON:
+{
+  "items": [
+    {
+      "scientific_name": "Harus sama persis dengan input",
+      "common_name_id": "Nama populer Bahasa Indonesia (jangan nama Latin mentah; tambahkan akhiran ' (Beracun)' jika beracun)",
+      "local_name": "Daftar nama daerah/alias populer dipisahkan koma",
+      "description": "Deskripsi morfologi singkat yang akurat (2 kalimat)",
+      "plant_parts_used": "Bagian tanaman yang umum dimanfaatkan atau tulis 'Tidak dimanfaatkan (beracun)'",
+      "traditional_usage": "Pemanfaatan tradisional yang terukur atau peringatan bahaya bila beracun",
+      "preparation_method": "Langkah pengolahan aman (tulis wajib rebus bila mengandung senyawa sianogenik mentah seperti singkong/pepaya jepang; tulis 'TIDAK UNTUK DIKONSUMSI' bila beracun)",
+      "dosage_notes": "Takaran wajar dewasa atau 'Tidak untuk dikonsumsi'",
+      "contraindications": "Kelompok rentan yang dilarang menggunakan",
+      "scientific_reference": "Rujukan etnofarmakologi / BPOM / Kemenkes / literatur botani",
+      "lab_evidence": "Ringkasan bukti praklinis/fitokimia singkat",
+      "clinical_evidence": "Status bukti klinis secara jujur (tulis bila belum ada uji klinis manusia yang kuat)",
+      "safety_warning": "Peringatan keamanan spesifik; ingatkan tidak mengonsumsi tumbuhan liar hanya dari foto daun",
+      "is_toxic": false
+    }
+  ]
+}
+PROMPT;
+
+        $orderedModels = $models;
+        if ($preferredModel !== null && in_array($preferredModel, $orderedModels, true)) {
+            $orderedModels = array_values(array_unique([$preferredModel, ...$orderedModels]));
+        }
+
+        $s2Items = null;
+        foreach (array_slice($rotatedKeys, 0, 2) as $keyIdx => $currentKey) {
+            foreach ($orderedModels as $model) {
+                $genConfig = [
+                    'temperature' => 0.0,
+                    'responseMimeType' => 'application/json',
+                ];
+                if ($model === 'gemini-3.5-flash-lite') {
+                    $genConfig['thinkingConfig'] = ['thinkingLevel' => 'MINIMAL'];
+                }
+                try {
+                    $endpoint = "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$currentKey}";
+                    $response = Http::withOptions(['force_ip_resolve' => 'v4', 'version' => 1.1])
+                        ->connectTimeout(3)
+                        ->timeout(10)
+                        ->withHeaders(['Content-Type' => 'application/json', 'Expect' => ''])
+                        ->post($endpoint, [
+                            'contents' => [['parts' => [['text' => $stage2Prompt]]]],
+                            'generationConfig' => $genConfig,
+                        ]);
+
+                    if ($response->successful()) {
+                        $decoded = $this->decodeVisionJson($this->extractGeminiText($response->json()));
+                        if (is_array($decoded) && is_array($decoded['items'] ?? null) && !empty($decoded['items'])) {
+                            $s2Items = $decoded['items'];
+                            break 2;
+                        }
+                    }
+                } catch (\Throwable $e) {
+                    Log::warning("Stage-2 Gemini [Key#" . ($keyIdx + 1) . "][{$model}]: " . $e->getMessage());
+                }
+            }
+        }
+
+        $byBin = [];
+        if (is_array($s2Items)) {
+            foreach ($s2Items as $item) {
+                if (!is_array($item)) {
+                    continue;
+                }
+                $k = $this->normalizeSpeciesSynonym($this->canonicalScientificName((string) ($item['scientific_name'] ?? '')));
+                if ($k !== '') {
+                    $byBin[$k] = $item;
+                }
+            }
+        }
+
+        $merged = [];
+        foreach ($accepted as $idx => $a) {
+            $bin = $a['canonical_binomial'];
+            $meta = $byBin[$bin] ?? (is_array($s2Items[$idx] ?? null) ? $s2Items[$idx] : null);
+            $item = is_array($meta) ? $meta : $this->buildStage2FallbackItem($a);
+
+            // Kunci hasil visual Stage-1 + konsensus Pl@ntNet agar Stage-2 tidak bisa mengubah identitas/skor
+            $item['scientific_name'] = $a['scientific_name'];
+            if (empty(trim((string) ($item['common_name_id'] ?? '')))) {
+                $item['common_name_id'] = $this->formatCandidateDisplayName($a['scientific_name'], $a['common_fallback']);
+            }
+            $item['confidence'] = (int) $a['confidence'];
+            $item['is_confident_species'] = true;
+            $item['box_2d'] = $a['box_2d'];
+            $item['_pn_crop_candidates'] = $a['_pn_crop_candidates'];
+            $item['_stage1_locked'] = true;
+            $item['_match_source'] = $a['match_source'];
+
+            $merged[] = $item;
+        }
+
+        return $merged;
+    }
+
+    private function buildStage2FallbackItem(array $a): array
+    {
+        $sci = (string) $a['scientific_name'];
+        $name = $this->formatCandidateDisplayName($sci, $a['common_fallback'] ?? []);
+        $isTox = $this->isKnownToxicSpecies($sci);
+        return [
+            'common_name_id' => $isTox && !str_contains(strtolower($name), 'beracun') ? "{$name} (Beracun)" : $name,
+            'scientific_name' => $sci,
+            'local_name' => $name,
+            'description' => "Spesimen teridentifikasi sebagai {$name} ({$sci}). " . trim((string) ($a['observed_traits'] ?? '')),
+            'plant_parts_used' => $isTox ? 'Tidak dimanfaatkan (beracun)' : 'Belum terverifikasi penuh',
+            'traditional_usage' => $isTox ? 'Berpotensi beracun; tidak untuk dikonsumsi.' : 'Rujuk monograf etnobotani resmi sebelum pemanfaatan.',
+            'preparation_method' => $isTox ? 'TIDAK UNTUK DIKONSUMSI' : 'Pastikan identitas spesies sebelum pengolahan; rujuk pedoman BPOM/Kemenkes.',
+            'dosage_notes' => $isTox ? 'Tidak untuk dikonsumsi' : 'Belum tersedia (perlu verifikasi literatur).',
+            'contraindications' => 'Ibu hamil, menyusui, anak-anak, atau riwayat alergi.',
+            'scientific_reference' => 'Verifikasi Visual Stage-1 & Pl@ntNet',
+            'lab_evidence' => 'Ringkasan fitokimia belum dimuat.',
+            'clinical_evidence' => 'Perlu verifikasi literatur klinis.',
+            'safety_warning' => 'Detail etnobotani otomatis sedang sibuk. Jangan mengonsumsi tumbuhan liar hanya berdasarkan foto daun.',
+            'is_toxic' => $isTox,
+        ];
+    }
+
+    private function isKnownToxicSpecies(string $scientificName): bool
+    {
+        $norm = $this->normalizeSpeciesSynonym($this->canonicalScientificName($scientificName));
+        if ($norm === '') {
+            return false;
+        }
+        $safe = [
+            'cnidoscolus ', 'manihot esculenta', 'carica papaya', 'syzygium polyanthum',
+            'vitis ', 'amaranthus ', 'moringa ', 'curcuma ', 'zingiber ', 'boesenbergia ',
+            'piper betle', 'piper ornatum', 'peperomia ', 'pandanus amaryllifolius',
+            'anredera cordifolia', 'melastoma ', 'asystasia ', 'erigeron ',
+            'hibiscus sabdariffa', 'clitoria ternatea', 'tithonia diversifolia', 'vernonia amygdalina',
+        ];
+        foreach ($safe as $sf) {
+            if (str_starts_with($norm, $sf)) {
+                return false;
+            }
+        }
+        $toxic = [
+            'cycas ', 'solanum diphyllum', 'solanum pseudocapsicum', 'solanum dulcamara', 'solanum mammosum',
+            'datura ', 'brugmansia ', 'atropa ', 'nerium ', 'cascabela ', 'thevetia ', 'cerbera ',
+            'ricinus ', 'jatropha ', 'abrus ', 'dieffenbachia ', 'aglaonema ', 'alocasia ', 'caladium ',
+            'philodendron ', 'monstera ', 'epipremnum ', 'spathiphyllum ', 'anthurium ', 'adenium ',
+            'allamanda ', 'catharanthus ', 'lantana ', 'gloriosa ', 'digitalis ', 'aconitum ', 'conium ',
+            'phytolacca ', 'nicotiana ', 'strychnos ', 'antiaris ', 'excoecaria ', 'urtica ', 'laportea ',
+            'dendrocnide ', 'dioscorea hispida', 'crinum ', 'hippeastrum ',
+            'euphorbia tirucalli', 'euphorbia pulcherrima', 'euphorbia milii',
+            'cayratia ', 'ampelopsis ', 'parthenocissus ', 'menispermum ',
+        ];
+        foreach ($toxic as $tx) {
+            if (str_starts_with($norm, $tx)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function formatCandidateDisplayName(string $sci, array $commonNames = []): string
+    {
+        $mapped = $this->mapGenusToIndonesianName($sci);
+        if ($mapped !== '') {
+            return trim(preg_replace('/\s*\(\s*beracun\s*\)/i', '', $mapped));
+        }
+        foreach ($commonNames as $cn) {
+            $clean = trim((string) $cn);
+            if ($clean !== '' && strcasecmp($clean, $sci) !== 0 && !preg_match('/^[A-Z][a-z]+ [a-z-]+$/', $clean)) {
+                return $clean;
+            }
+        }
+        return $sci;
+    }
+
+    private function extractGeminiText($json): string
+    {
+        $parts = data_get($json, 'candidates.0.content.parts', []);
+        $rawText = '';
+        if (is_array($parts)) {
+            foreach ($parts as $part) {
+                if (!empty($part['thought'])) {
+                    continue;
+                }
+                if (isset($part['text']) && is_string($part['text'])) {
+                    $rawText .= $part['text'];
+                }
+            }
+        }
+        return $rawText;
     }
 
     private function buildPlantNetFallbackResponse(array $pnCandidates): ?array
@@ -729,6 +1235,41 @@ PROMPT;
         if (function_exists('imagecreatefromstring')) {
             $src = @imagecreatefromstring($rawBinary);
             if ($src !== false) {
+                // Koreksi orientasi EXIF foto kamera HP sebelum di-resize agar daun tidak miring/terbalik
+                if (function_exists('exif_read_data')) {
+                    try {
+                        $exif = @exif_read_data($imagePath);
+                        $orientation = is_array($exif) ? (int) ($exif['Orientation'] ?? 1) : 1;
+                        $rotated = false;
+                        if ($orientation === 2 && function_exists('imageflip')) {
+                            imageflip($src, IMG_FLIP_HORIZONTAL);
+                        } elseif ($orientation === 3) {
+                            $rotated = @imagerotate($src, 180, 0);
+                        } elseif ($orientation === 4 && function_exists('imageflip')) {
+                            imageflip($src, IMG_FLIP_VERTICAL);
+                        } elseif ($orientation === 5) {
+                            $rotated = @imagerotate($src, -90, 0);
+                            if ($rotated !== false && function_exists('imageflip')) {
+                                imageflip($rotated, IMG_FLIP_HORIZONTAL);
+                            }
+                        } elseif ($orientation === 6) {
+                            $rotated = @imagerotate($src, -90, 0);
+                        } elseif ($orientation === 7) {
+                            $rotated = @imagerotate($src, 90, 0);
+                            if ($rotated !== false && function_exists('imageflip')) {
+                                imageflip($rotated, IMG_FLIP_HORIZONTAL);
+                            }
+                        } elseif ($orientation === 8) {
+                            $rotated = @imagerotate($src, 90, 0);
+                        }
+                        if ($rotated !== false) {
+                            $src = $rotated;
+                        }
+                    } catch (\Throwable) {
+                        // Abaikan bila file tidak memiliki metadata EXIF (PNG/WebP)
+                    }
+                }
+
                 $w = imagesx($src);
                 $h = imagesy($src);
                 $maxDim = 1280;
@@ -952,6 +1493,9 @@ PROMPT;
         ];
 
         foreach ($parsed['detected_plants'] as $idx => &$plant) {
+            $isStage1Locked = !empty($plant['_stage1_locked']);
+            unset($plant['_stage1_locked']);
+            unset($plant['_match_source']);
             $isFallbackOnly = !empty($plant['_is_pn_fallback']);
             unset($plant['_is_pn_fallback']);
 
@@ -1010,7 +1554,10 @@ PROMPT;
                 }
             }
 
-            if ($isFallbackOnly) {
+            if ($isStage1Locked) {
+                $plant['confidence'] = max(52, min(96, $geminiConf));
+                $plant['is_confident_species'] = true;
+            } elseif ($isFallbackOnly) {
                 $plant['confidence'] = min(75, $geminiConf);
                 $plant['is_confident_species'] = false;
                 $plant['_reject_note'] = "Layanan analisis mendalam sedang sibuk; kecocokan sementara Pl@ntNet mengarah ke {$gemNameRaw} ({$gemSciRaw}, {$topPnScore}%).";
@@ -1029,10 +1576,15 @@ PROMPT;
                 $plant['confidence'] = min($geminiConf, 45);
                 $plant['is_confident_species'] = false;
                 $plant['_reject_note'] = "Hasil visual dan basis data Pl@ntNet berbeda: analisis visual menduga {$gemNameRaw} ({$gemSciRaw}), sedangkan Pl@ntNet mengarah ke {$topPnRawSci} ({$topPnScore}%).";
-            } elseif ($topPnScore >= 20.0 && $topPnScore < 55.0 && $topPnBin !== '' && !$isIgnoredCold) {
-                // Ketidaksepakatan ringan-sedang -> tanpa inflasi skor!
-                if ($isConf && $geminiConf >= 80) {
-                    $plant['confidence'] = min($geminiConf, 72);
+            } elseif ($topPnScore >= 35.0 && $topPnScore < 55.0 && $topPnBin !== '' && !$isIgnoredCold) {
+                // Konflik sedang Pl@ntNet vs Gemini -> tahan dari tebakan yakin & jangan simpan ke global
+                $plant['confidence'] = min($geminiConf, 48);
+                $plant['is_confident_species'] = false;
+                $plant['_reject_note'] = "Hasil visual dan Pl@ntNet berbeda: analisis visual menduga {$gemNameRaw} ({$gemSciRaw}, {$geminiConf}%), sedangkan Pl@ntNet mengarah ke " . implode(', ', array_slice($runnerUps, 0, 2)) . ".";
+            } elseif ($topPnScore >= 20.0 && $topPnScore < 35.0 && $topPnBin !== '' && !$isIgnoredCold) {
+                // Ketidaksepakatan ringan -> lolos hanya bila visual sangat tegas (>=85%), tetap bertanda perlu verifikasi
+                if ($isConf && $geminiConf >= 85) {
+                    $plant['confidence'] = min($geminiConf, 68);
                     $plant['is_confident_species'] = true;
                 } else {
                     $plant['confidence'] = min($geminiConf, 48);
