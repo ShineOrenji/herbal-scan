@@ -1550,7 +1550,8 @@ PROMPT;
         ];
 
         // 1. Terlalu gelap (mis. malam tanpa flash / tertutup jari)
-        if ($mean < 18.0 || ($mean < 26.0 && $stdDev < 22.0)) {
+        if ($mean < 16.0 || ($mean < 24.0 && $stdDev < 18.0)) {
+            Log::info('Image quality rejected (dark)', $metrics);
             return [
                 'ok' => false,
                 'reason' => 'Foto terlalu gelap sehingga bentuk dan tulang daun tidak terbaca. Nyalakan lampu kilat atau pindah ke tempat terang lalu foto ulang.',
@@ -1559,7 +1560,8 @@ PROMPT;
         }
 
         // 2. Terlalu silau / overexposed putih
-        if (($mean > 240.0 && $stdDev < 22.0) || $brightRatio > 0.88) {
+        if (($mean > 242.0 && $stdDev < 18.0) || $brightRatio > 0.92) {
+            Log::info('Image quality rejected (glare)', $metrics);
             return [
                 'ok' => false,
                 'reason' => 'Foto terlalu silau atau terlalu terang (overexposed). Hindari sorotan cahaya langsung dan foto ulang dari sudut sedikit miring.',
@@ -1568,10 +1570,11 @@ PROMPT;
         }
 
         // 3. Buram / goyang berat atau bidang polos tanpa tekstur
-        if ($lapVar < 16.0 || $sharpRatio < 0.06) {
+        if ($lapVar < 12.0 || ($lapVar < 22.0 && $sharpRatio < 0.015)) {
+            Log::info('Image quality rejected (extreme_blur_or_flat)', $metrics);
             return [
                 'ok' => false,
-                'reason' => 'Foto tampak buram, goyang, atau kurang fokus. Tahan kamera 15–30 cm dari daun, ketuk layar untuk mengunci fokus, lalu foto ulang.',
+                'reason' => 'Foto tampak sangat buram atau polos tanpa detail daun. Ketuk layar untuk mengunci fokus lalu foto ulang.',
                 'metrics' => $metrics,
             ];
         }
