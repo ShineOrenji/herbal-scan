@@ -1387,6 +1387,204 @@ PROMPT;
         ];
     }
 
+    /**
+     * Pemeriksaan kualitas foto berbasis GD (area tengah 70%, tahan bokeh latar).
+     * Mengembalikan status ok/reason serta metrik untuk kalibrasi.
+     */
+    public function inspectImageQuality(string $imagePath): array
+    {
+        if (!file_exists($imagePath)) {
+            return [
+                'ok' => false,
+                'reason' => 'File foto tidak ditemukan. Silakan ambil foto ulang.',
+                'metrics' => [],
+            ];
+        }
+
+        $info = @getimagesize($imagePath);
+        if ($info === false) {
+            return [
+                'ok' => false,
+                'reason' => 'Format file foto tidak didukung atau rusak. Gunakan foto kamera JPG/PNG.',
+                'metrics' => [],
+            ];
+        }
+
+        $origW = (int) ($info[0] ?? 0);
+        $origH = (int) ($info[1] ?? 0);
+        if ($origW < 220 || $origH < 220) {
+            return [
+                'ok' => false,
+                'reason' => "Resolusi foto terlalu kecil ({$origW}×{$origH} px). Ambil foto ulang langsung dari kamera agar detail daun terbaca.",
+                'metrics' => ['w' => $origW, 'h' => $origH],
+            ];
+        }
+
+        if (!function_exists('imagecreatefromstring')) {
+            return ['ok' => true, 'reason' => null, 'metrics' => ['w' => $origW, 'h' => $origH]];
+        }
+
+        $raw = @file_get_contents($imagePath);
+        if ($raw === false || $raw === '') {
+            return [
+                'ok' => false,
+                'reason' => 'File foto kosong atau rusak. Silakan ambil foto ulang.',
+                'metrics' => [],
+            ];
+        }
+
+        $src = @imagecreatefromstring($raw);
+        if ($src === false) {
+            return [
+                'ok' => false,
+                'reason' => 'File foto rusak atau tidak bisa dibaca. Silakan ambil foto ulang.',
+                'metrics' => [],
+            ];
+        }
+
+        $w = imagesx($src);
+        $h = imagesy($src);
+        $maxDim = 320;
+        if ($w > $maxDim || $h > $maxDim) {
+            $ratio = $maxDim / max($w, $h);
+            $newW = max(16, (int) round($w * $ratio));
+            $newH = max(16, (int) round($h * $ratio));
+            $scaled = @imagescale($src, $newW, $newH, IMG_BICUBIC);
+            if ($scaled !== false) {
+                $src = $scaled;
+                $w = $newW;
+                $h = $newH;
+            }
+        }
+
+        // Fokus pada area tengah 70% supaya bokeh latar atau sudut gelap tidak memicu penolakan palsu
+        $x0 = max(0, (int) floor($w * 0.15));
+        $x1 = min($w - 1, (int) ceil($w * 0.85));
+        $y0 = max(0, (int) floor($h * 0.15));
+        $y1 = min($h - 1, (int) ceil($h * 0.85));
+
+        $gray = [];
+        $opaque = [];
+        $sum = 0.0;
+        $sumSq = 0.0;
+        $count = 0;
+        $brightCount = 0;
+
+        for ($y = $y0; $y <= $y1; $y++) {
+            for ($x = $x0; $x <= $x1; $x++) {
+                $rgb = imagecolorat($src, $x, $y);
+                $alpha = ($rgb >> 24) & 0x7F;
+                if ($alpha > 64) {
+                    continue;
+                }
+                $r = ($rgb >> 16) & 0xFF;
+                $g = ($rgb >> 8) & 0xFF;
+                $b = $rgb & 0xFF;
+                $lum = (0.299 * $r) + (0.587 * $g) + (0.114 * $b);
+                $gray[$y][$x] = $lum;
+                $opaque[$y][$x] = true;
+                $sum += $lum;
+                $sumSq += ($lum * $lum);
+                if ($lum >= 246.0) {
+                    $brightCount++;
+                }
+                $count++;
+            }
+        }
+        $src = null;
+
+        if ($count < 100) {
+            return [
+                'ok' => false,
+                'reason' => 'Area tengah foto kosong atau transparan. Arahkan kamera langsung ke tanaman.',
+                'metrics' => ['w' => $origW, 'h' => $origH, 'count' => $count],
+            ];
+        }
+
+        $mean = $sum / $count;
+        $stdDev = sqrt(max(0.0, ($sumSq / $count) - ($mean * $mean)));
+        $brightRatio = $brightCount / $count;
+
+        // Varians Laplacian 4-tetangga pada salinan 320px untuk mendeteksi blur/goyang berat
+        $lapSum = 0.0;
+        $lapSqSum = 0.0;
+        $lapCount = 0;
+        for ($y = $y0 + 1; $y < $y1; $y++) {
+            for ($x = $x0 + 1; $x < $x1; $x++) {
+                if (
+                    empty($opaque[$y][$x]) ||
+                    empty($opaque[$y - 1][$x]) ||
+                    empty($opaque[$y + 1][$x]) ||
+                    empty($opaque[$y][$x - 1]) ||
+                    empty($opaque[$y][$x + 1])
+                ) {
+                    continue;
+                }
+                $lap = (4.0 * $gray[$y][$x])
+                    - $gray[$y - 1][$x]
+                    - $gray[$y + 1][$x]
+                    - $gray[$y][$x - 1]
+                    - $gray[$y][$x + 1];
+                $lapSum += $lap;
+                $lapSqSum += ($lap * $lap);
+                $lapCount++;
+            }
+        }
+
+        $lapVar = 0.0;
+        if ($lapCount > 0) {
+            $lapMean = $lapSum / $lapCount;
+            $lapVar = max(0.0, ($lapSqSum / $lapCount) - ($lapMean * $lapMean));
+        }
+
+        $sharpRatio = $lapVar / max(100.0, $stdDev * $stdDev);
+
+        $metrics = [
+            'w' => $origW,
+            'h' => $origH,
+            'mean' => round($mean, 1),
+            'std_dev' => round($stdDev, 1),
+            'bright_ratio' => round($brightRatio, 3),
+            'lap_var' => round($lapVar, 1),
+            'sharp_ratio' => round($sharpRatio, 4),
+        ];
+
+        // 1. Terlalu gelap (mis. malam tanpa flash / tertutup jari)
+        if ($mean < 18.0 || ($mean < 26.0 && $stdDev < 22.0)) {
+            return [
+                'ok' => false,
+                'reason' => 'Foto terlalu gelap sehingga bentuk dan tulang daun tidak terbaca. Nyalakan lampu kilat atau pindah ke tempat terang lalu foto ulang.',
+                'metrics' => $metrics,
+            ];
+        }
+
+        // 2. Terlalu silau / overexposed putih
+        if (($mean > 240.0 && $stdDev < 22.0) || $brightRatio > 0.88) {
+            return [
+                'ok' => false,
+                'reason' => 'Foto terlalu silau atau terlalu terang (overexposed). Hindari sorotan cahaya langsung dan foto ulang dari sudut sedikit miring.',
+                'metrics' => $metrics,
+            ];
+        }
+
+        // 3. Buram / goyang berat atau bidang polos tanpa tekstur
+        if ($lapVar < 16.0 || $sharpRatio < 0.06) {
+            return [
+                'ok' => false,
+                'reason' => 'Foto tampak buram, goyang, atau kurang fokus. Tahan kamera 15–30 cm dari daun, ketuk layar untuk mengunci fokus, lalu foto ulang.',
+                'metrics' => $metrics,
+            ];
+        }
+
+        return ['ok' => true, 'reason' => null, 'metrics' => $metrics];
+    }
+
+    public function checkImageQuality(string $imagePath): ?string
+    {
+        $res = $this->inspectImageQuality($imagePath);
+        return $res['ok'] ? null : (string) ($res['reason'] ?? 'Kualitas foto belum memenuhi syarat.');
+    }
+
     public function canonicalScientificName(string $rawName): string
     {
         $clean = str_replace(['×', '✕'], ' ', trim($rawName));

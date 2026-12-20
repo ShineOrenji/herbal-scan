@@ -404,6 +404,28 @@ class HerbalController extends Controller
         if (@getimagesize($fullImagePath) === false) {
             return response()->json(['status' => 'error', 'message' => 'Format file gambar tidak didukung (seperti AVIF). Gunakan foto kamera langsung atau gambar JPG/PNG.'], 422);
         }
+        $qualityIssue = $this->visionService->checkImageQuality($fullImagePath);
+        if ($qualityIssue !== null) {
+            $rejectPayload = [
+                'mode' => 'rejected',
+                'slug' => 'bukan_herbal',
+                'confidence' => 0,
+                'is_herbal' => false,
+                'is_toxic' => false,
+                'message' => $qualityIssue,
+                'plants' => [],
+                'top_3' => [],
+                'observed_traits' => null,
+                'has_toxic_lookalike' => false,
+                'source' => 'image_quality_rejected',
+            ];
+
+            return response()->json([
+                'status' => 'success',
+                'data' => $rejectPayload,
+                ...$rejectPayload,
+            ]);
+        }
         $publicScanPath = null;
         $userId = $request->user('sanctum')?->id;
 

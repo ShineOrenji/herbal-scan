@@ -761,7 +761,12 @@ export default function ScanScreen() {
           </View>
 
           {/* Foto 1:1 di tengah */}
-          <View style={styles.previewCenterArea}>
+          <ScrollView
+            style={styles.previewCenterScroll}
+            contentContainerStyle={styles.previewCenterArea}
+            showsVerticalScrollIndicator={true}
+            bounces={false}
+          >
             <View
               style={[
                 styles.cardShadow,
@@ -999,35 +1004,39 @@ export default function ScanScreen() {
                     const isActive = activePreviewIdx === slot.idx;
                     if (slot.uri) {
                       return (
-                        <TouchableOpacity
+                        <View
                           key={`angle-slot-${slot.idx}`}
-                          activeOpacity={0.85}
-                          onPress={() => setActivePreviewIdx(slot.idx)}
-                          style={{
-                            flex: 1,
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            gap: 6,
-                            padding: 5,
-                            borderRadius: 14,
-                            backgroundColor: isActive
-                              ? 'rgba(74, 222, 128, 0.24)'
-                              : 'rgba(255, 255, 255, 0.08)',
-                            borderWidth: 1.5,
-                            borderColor: isActive ? '#4ade80' : 'rgba(255, 255, 255, 0.16)',
-                          }}
+                          style={{ flex: 1, position: 'relative' }}
                         >
-                          <Image
-                            source={{ uri: slot.uri }}
-                            style={{ width: 34, height: 34, borderRadius: 9 }}
-                            resizeMode="cover"
-                          />
-                          <Text
-                            numberOfLines={1}
-                            style={{ flex: 1, color: '#ecfdf5', fontSize: 11, fontWeight: '700' }}
+                          <TouchableOpacity
+                            activeOpacity={0.85}
+                            onPress={() => setActivePreviewIdx(slot.idx)}
+                            style={{
+                              height: 40,
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: 4,
+                              padding: 4,
+                              borderRadius: 13,
+                              backgroundColor: isActive
+                                ? 'rgba(74, 222, 128, 0.24)'
+                                : 'rgba(255, 255, 255, 0.08)',
+                              borderWidth: 1.5,
+                              borderColor: isActive ? '#4ade80' : 'rgba(255, 255, 255, 0.16)',
+                            }}
                           >
-                            {slot.label}
-                          </Text>
+                            <Image
+                              source={{ uri: slot.uri }}
+                              style={{ width: 28, height: 28, borderRadius: 8 }}
+                              resizeMode="cover"
+                            />
+                            <Text
+                              numberOfLines={1}
+                              style={{ flex: 1, color: '#ecfdf5', fontSize: 10.5, fontWeight: '700' }}
+                            >
+                              {slot.label}
+                            </Text>
+                          </TouchableOpacity>
                           {slot.idx > 0 && (
                             <TouchableOpacity
                               hitSlop={8}
@@ -1035,11 +1044,18 @@ export default function ScanScreen() {
                                 setExtraPhotos((prev) => prev.filter((_, i) => i !== slot.idx - 1));
                                 setActivePreviewIdx(0);
                               }}
+                              style={{
+                                position: 'absolute',
+                                top: -6,
+                                right: -4,
+                                backgroundColor: '#0f2d1c',
+                                borderRadius: 10,
+                              }}
                             >
-                              <Ionicons name="close-circle" size={16} color="#fca5a5" />
+                              <Ionicons name="close-circle" size={17} color="#fca5a5" />
                             </TouchableOpacity>
                           )}
-                        </TouchableOpacity>
+                        </View>
                       );
                     }
                     return (
@@ -1049,7 +1065,7 @@ export default function ScanScreen() {
                         onPress={() => setAddingAngle(true)}
                         style={{
                           flex: 1,
-                          height: 46,
+                          height: 40,
                           flexDirection: 'row',
                           alignItems: 'center',
                           justifyContent: 'center',
@@ -1065,7 +1081,7 @@ export default function ScanScreen() {
                         <Ionicons name="add-circle-outline" size={15} color="#86efac" />
                         <Text
                           numberOfLines={1}
-                          style={{ color: '#bbf7d0', fontSize: 11, fontWeight: '700' }}
+                          style={{ flexShrink: 1, color: '#bbf7d0', fontSize: 10.5, fontWeight: '700' }}
                         >
                           {slot.label}
                         </Text>
@@ -1081,7 +1097,7 @@ export default function ScanScreen() {
                     textAlign: 'center',
                   }}
                 >
-                  1 foto untuk 1/banyak tanaman • Slot 2–3 khusus sudut lain dari 1 tanaman yang sama
+                  Foto 1: daun + tangkai • Slot 2–3: batang/getah & bunga/buah tanaman yang sama
                 </Text>
               </View>
             )}
@@ -1094,11 +1110,11 @@ export default function ScanScreen() {
                 style={{ width: cardSize, marginTop: 14 }}
                 contentStyle={styles.rejectInner}
               >
-                <Ionicons name="alert-circle" size={20} color="#fecaca" />
+                <Ionicons name="alert-circle" size={20} color="#fecaca" style={{ marginTop: 1 }} />
                 <Text style={styles.rejectText}>{rejectNotice}</Text>
               </GlassView>
             )}
-          </View>
+          </ScrollView>
 
           {analyzing ? (
             <GlassView
@@ -1728,7 +1744,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  previewCenterArea: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  previewCenterScroll: { flex: 1 },
+  previewCenterArea: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingTop: 6, paddingBottom: 14 },
 
   cardShadow: {
     borderRadius: 34,
@@ -1862,8 +1879,8 @@ const styles = StyleSheet.create({
     borderBottomColor: '#bbf7d0',
   },
 
-  rejectInner: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 14 },
-  rejectText: { flex: 1, color: '#fee2e2', fontSize: 12.5, fontWeight: '600', lineHeight: 18 },
+  rejectInner: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, padding: 13 },
+  rejectText: { flex: 1, color: '#fee2e2', fontSize: 12.5, fontWeight: '600', lineHeight: 19 },
 
   bottomBlock: { marginHorizontal: 16 },
   statusInner: { padding: 20, alignItems: 'center' },
@@ -1953,7 +1970,7 @@ const styles = StyleSheet.create({
   chipPlantLatin: { color: C.leafSoft, fontSize: 11.5, fontStyle: 'italic' },
   chipConfText: { color: C.textSoft, fontSize: 11, marginTop: 2, fontWeight: '600' },
 
-  actionBar: { flexDirection: 'row', gap: 10, paddingHorizontal: 16 },
+  actionBar: { flexDirection: 'row', gap: 10, paddingHorizontal: 16, marginTop: 10 },
   retakeInner: {
     flexDirection: 'row',
     alignItems: 'center',
