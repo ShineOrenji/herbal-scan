@@ -46,7 +46,7 @@ class HerbalVisionService
             $hashSeed = $base64Image . '_' . $extraHashPart . '_' . $engineTag;
         }
         $normalizedHash = hash('sha256', $hashSeed);
-        $cacheKey = "herbal_vision_pool_v61_{$normalizedHash}";
+        $cacheKey = "herbal_vision_pool_v62_{$normalizedHash}";
         $cached = Cache::get($cacheKey);
         if (is_array($cached) && !empty($cached['detected_plants'])) {
             return $cached;
@@ -276,7 +276,7 @@ class HerbalVisionService
                 );
                 $partsMsg[] = 'Kandidat terdekat: ' . implode('; ', $formattedList) . '.';
             }
-            $partsMsg[] = 'Foto daun saja belum cukup untuk memastikan spesies secara akurat. Silakan foto ulang dengan pencahayaan terang yang menyertakan tangkai, batang, bunga, atau buah.';
+            $partsMsg[] = 'Tambahkan foto batang, tangkai, atau bunga agar lebih akurat.';
 
             return [
                 'is_plant' => true,
@@ -621,6 +621,18 @@ PROMPT;
             $acceptedConf = min(88, max(64, (int) round(($p1Score * 0.65) + ($matchGemForP1 * 0.35))));
             $commonFallback = $p1['common_names'];
             $matchSource = 'consensus_top3_plantnet';
+        } elseif (
+            $p1 !== null
+            && $p1Score >= 60.0
+            && $g1Prob <= 55.0
+            && !$this->isKnownToxicSpecies($g1['scientific_name'])
+        ) {
+            // Kasus B3: Pl@ntNet kuat (>=60%) & konsisten pada basis data botani, sementara visual Gemini ragu (<=55%)
+            $acceptedSci = $p1['scientific_name'];
+            $acceptedBin = $p1['bin'];
+            $acceptedConf = min(82, max(60, (int) round($p1Score)));
+            $commonFallback = $p1['common_names'];
+            $matchSource = 'plantnet_strong_over_uncertain_visual';
         } elseif ($p1 !== null && $p1Score >= 35.0 && $p1['bin'] !== $g1['bin'] && $matchPnForG1 === null) {
             // Kasus C: Konflik nyata Pl@ntNet vs Gemini
             $rejectReason = "Analisis visual ({$g1['scientific_name']}, ~" . round($g1Prob) . "%) dan Pl@ntNet ({$p1['scientific_name']}, " . round($p1Score) . "%) tidak sepakat.";
@@ -667,6 +679,10 @@ PROMPT;
                 'observed_traits' => $traits,
                 'common_fallback' => $commonFallback,
                 'match_source' => $matchSource,
+                'toxic_lookalikes' => array_values(array_map(
+                    fn ($t) => strcasecmp($t['name'], $t['scientific_name']) === 0 ? $t['scientific_name'] : "{$t['name']} ({$t['scientific_name']})",
+                    array_filter($top3, fn ($t) => !empty($t['is_toxic']))
+                )),
                 '_pn_crop_candidates' => $plantPn,
             ],
             'top_3' => [],
@@ -789,6 +805,10 @@ PROMPT;
             $item['box_2d'] = $a['box_2d'];
             $item['_pn_crop_candidates'] = $a['_pn_crop_candidates'];
             $item['_stage1_locked'] = true;
+            if (!empty($a['toxic_lookalikes'])) {
+                $tNames = implode(', ', $a['toxic_lookalikes']);
+                $item['safety_warning'] = trim("WASPADA SPESIES MIRIP BERACUN ({$tNames}): Jangan dikonsumsi sebelum memastikan ciri batang, getah, dan bunga. " . (string) ($item['safety_warning'] ?? ''));
+            }
             $item['_match_source'] = $a['match_source'];
 
             $merged[] = $item;
@@ -827,7 +847,7 @@ PROMPT;
             return false;
         }
         $safe = [
-            'cnidoscolus ', 'manihot esculenta', 'carica papaya', 'syzygium polyanthum',
+            'abelmoschus manihot', 'cnidoscolus ', 'manihot esculenta', 'carica papaya', 'syzygium polyanthum',
             'vitis ', 'amaranthus ', 'moringa ', 'curcuma ', 'zingiber ', 'boesenbergia ',
             'piper betle', 'piper ornatum', 'peperomia ', 'pandanus amaryllifolius',
             'anredera cordifolia', 'melastoma ', 'asystasia ', 'erigeron ',
@@ -1036,6 +1056,8 @@ PROMPT;
             'euphorbia pulcherrima' => 'Kastuba (Beracun)',
             'euphorbia milii' => 'Mahkota Duri (Beracun)',
             'datura metel' => 'Kecubung (Beracun)',
+            'abelmoschus manihot' => 'Daun Gedi',
+            'jatropha multifida' => 'Jarak Tintir (Beracun)',
             'jatropha curcas' => 'Jarak Pagar (Beracun)',
             'ricinus communis' => 'Jarak Kepyar (Beracun)',
             'datura stramonium' => 'Kecubung Putih (Beracun)',
