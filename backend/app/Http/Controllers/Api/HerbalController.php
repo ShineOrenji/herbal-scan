@@ -701,8 +701,11 @@ class HerbalController extends Controller
         $isToxic = $isGrape ? false : (bool) ($plantData['is_toxic'] ?? false);
         $confScore = (int) ($plantData['confidence'] ?? 70);
         $baseWarning = (string) ($plantData['safety_warning'] ?? '');
-        if (!$isToxic && $confScore < 65 && !str_contains(strtolower($baseWarning), 'kemiripan')) {
-            $baseWarning = "Catatan Kemiripan Daun ({$confScore}%): Bentuk daun tanaman muda/jarak dekat dapat menyerupai spesies lain. Pastikan ciri batang, bunga, atau buah sebelum mengonsumsi. " . $baseWarning;
+        $lowerWarn = strtolower($baseWarning);
+        if (!$isToxic && $confScore < 70 && !str_contains($lowerWarn, 'kemiripan')) {
+            $baseWarning = trim("Catatan Kemiripan ({$confScore}%): Bentuk daun pada foto ini dapat menyerupai tanaman lain. Pastikan kembali ciri batang, bunga, buah, atau aromanya sebelum dikonsumsi atau diolah. " . $baseWarning);
+        } elseif (!$isToxic && $confScore < 88 && !str_contains($lowerWarn, 'verifikasi') && !str_contains($lowerWarn, 'kemiripan')) {
+            $baseWarning = trim("Verifikasi Sebelum Digunakan: Hasil ini adalah panduan visual awal. Tetap pastikan ciri batang, bunga, buah, atau aromanya sebelum dikonsumsi atau digunakan. " . $baseWarning);
         }
         $formattedWarning = $isToxic
             ? "⚠️ PERINGATAN TANAMAN BERACUN: {$baseWarning}"

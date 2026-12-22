@@ -46,7 +46,7 @@ class HerbalVisionService
             $hashSeed = $base64Image . '_' . $extraHashPart . '_' . $engineTag;
         }
         $normalizedHash = hash('sha256', $hashSeed);
-        $cacheKey = "herbal_vision_pool_v63_{$normalizedHash}";
+        $cacheKey = "herbal_vision_pool_v64_{$normalizedHash}";
         $cached = Cache::get($cacheKey);
         if (is_array($cached) && !empty($cached['detected_plants'])) {
             return $cached;
@@ -713,7 +713,7 @@ PROMPT;
                 'box_2d' => $box,
                 'plant_pn' => $plantPn,
                 'top_3' => array_slice($top3, 0, 3),
-                'reason' => "Analisis visual ({$g1['scientific_name']}, ~" . round($g1Prob) . "%) dan Pl@ntNet ({$p1['scientific_name']}, " . round($p1Score) . "%) tidak sepakat.",
+                'reason' => "Terdapat beberapa jenis tanaman yang tampak mirip pada foto ini.",
                 'has_toxic_lookalike' => $hasToxic,
                 'observed_traits' => $traits,
             ];
@@ -725,7 +725,7 @@ PROMPT;
                 $acceptedConf = min(68, (int) round($g1Prob));
                 $matchSource = 'gemini_high_margin_vs_weak_pn';
             } else {
-                $rejectReason = "Identifikasi belum sepakat antara analisis visual ({$g1['scientific_name']}, ~" . round($g1Prob) . "%) dan Pl@ntNet ({$p1['scientific_name']}, " . round($p1Score) . "%).";
+                $rejectReason = "Terdapat beberapa jenis tanaman yang tampak mirip pada foto ini.";
             }
         } else {
             // Kasus E: Tanpa sinyal Pl@ntNet kuat -> murni gerbang matematika + agregasi genus Stage-1
@@ -740,7 +740,7 @@ PROMPT;
                 $acceptedConf = min(74, max(58, (int) round($g1Prob)));
                 $matchSource = 'gemini_stage1_genus_dominant';
             } else {
-                $rejectReason = "Ciri daun terlalu ambigu (peluang tertinggi " . round($g1Prob) . "%, selisih dari kandidat kedua hanya " . round($margin) . "%).";
+                $rejectReason = "Ciri daun pada foto masih mirip dengan beberapa jenis tanaman lain.";
             }
         }
 
@@ -2168,7 +2168,7 @@ PROMPT;
                 } else {
                     $plant['confidence'] = min($geminiConf, 48);
                     $plant['is_confident_species'] = false;
-                    $plant['_reject_note'] = "Identifikasi belum sepakat antara analisis visual ({$gemNameRaw} / {$gemSciRaw}, {$geminiConf}%) dan kandidat Pl@ntNet (" . implode(', ', array_slice($runnerUps, 0, 2)) . ").";
+                    $plant['_reject_note'] = "Terdapat beberapa jenis tanaman yang tampak mirip (" . implode(', ', array_slice($runnerUps, 0, 2)) . "). Tambahkan foto batang, bunga, atau buah agar lebih pasti.";
                 }
             } else {
                 // Pl@ntNet tidak aktif / skor < 20% / spesies asing -> hormati kejujuran skor Gemini tanpa inflasi
@@ -2178,7 +2178,7 @@ PROMPT;
                 } else {
                     $plant['confidence'] = min($geminiConf, 48);
                     $plant['is_confident_species'] = false;
-                    $plant['_reject_note'] = "Ciri daun pada foto masih terlalu ambigu (dugaan sementara: {$gemNameRaw} / {$gemSciRaw}, keyakinan {$geminiConf}%).";
+                    $plant['_reject_note'] = "Ciri daun pada foto masih mirip dengan beberapa jenis lain (dugaan sementara: {$gemNameRaw}). Tambahkan foto batang, bunga, atau buah agar lebih pasti.";
                 }
             }
 
