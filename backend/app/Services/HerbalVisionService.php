@@ -1318,6 +1318,12 @@ PROMPT;
         $binomial = count($parts) >= 2 ? ($parts[0] . ' ' . $parts[1]) : $lower;
 
         $exactSpeciesMap = [
+            'ocimum basilicum' => 'Selasih',
+            'ocimum americanum' => 'Kemangi',
+            'ocimum africanum' => 'Kemangi',
+            'ocimum citriodorum' => 'Kemangi',
+            'ocimum tenuiflorum' => 'Ruku-Ruku',
+            'ocimum sanctum' => 'Ruku-Ruku',
             'erigeron sumatrensis' => 'Jelantir',
             'erigeron bonariensis' => 'Jelantir',
             'conyza sumatrensis' => 'Jelantir',
