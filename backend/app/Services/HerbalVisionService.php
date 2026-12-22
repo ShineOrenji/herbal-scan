@@ -46,7 +46,7 @@ class HerbalVisionService
             $hashSeed = $base64Image . '_' . $extraHashPart . '_' . $engineTag;
         }
         $normalizedHash = hash('sha256', $hashSeed);
-        $cacheKey = "herbal_vision_pool_v64_{$normalizedHash}";
+        $cacheKey = "herbal_vision_pool_v65_{$normalizedHash}";
         $cached = Cache::get($cacheKey);
         if (is_array($cached) && !empty($cached['detected_plants'])) {
             return $cached;
@@ -284,10 +284,10 @@ class HerbalVisionService
             }
             if (!empty($dedupTop3)) {
                 $formattedList = array_map(
-                    fn ($t) => strcasecmp($t['name'], $t['scientific_name']) === 0 ? "{$t['scientific_name']}, ~{$t['confidence']}%" : "{$t['name']} ({$t['scientific_name']}, ~{$t['confidence']}%)",
+                    fn ($t) => strcasecmp($t['name'], $t['scientific_name']) === 0 ? "{$t['scientific_name']}" : "{$t['name']} ({$t['scientific_name']})",
                     $dedupTop3
                 );
-                $partsMsg[] = 'Kandidat terdekat: ' . implode('; ', $formattedList) . '.';
+                $partsMsg[] = 'Kemungkinan yang paling mirip: ' . implode(', ', $formattedList) . '.';
             }
             $partsMsg[] = 'Tambahkan foto batang, tangkai, atau bunga agar lebih akurat.';
 
@@ -713,7 +713,7 @@ PROMPT;
                 'box_2d' => $box,
                 'plant_pn' => $plantPn,
                 'top_3' => array_slice($top3, 0, 3),
-                'reason' => "Terdapat beberapa jenis tanaman yang tampak mirip pada foto ini.",
+                'reason' => "Ciri daun pada foto ini belum cukup khas untuk memastikan satu jenis tanaman.",
                 'has_toxic_lookalike' => $hasToxic,
                 'observed_traits' => $traits,
             ];
@@ -725,7 +725,7 @@ PROMPT;
                 $acceptedConf = min(68, (int) round($g1Prob));
                 $matchSource = 'gemini_high_margin_vs_weak_pn';
             } else {
-                $rejectReason = "Terdapat beberapa jenis tanaman yang tampak mirip pada foto ini.";
+                $rejectReason = "Ciri daun pada foto ini belum cukup khas untuk memastikan satu jenis tanaman.";
             }
         } else {
             // Kasus E: Tanpa sinyal Pl@ntNet kuat -> murni gerbang matematika + agregasi genus Stage-1
@@ -2160,12 +2160,12 @@ PROMPT;
                 // Konflik kuat Pl@ntNet vs Gemini -> jangan menebak dan jangan kotori katalog global
                 $plant['confidence'] = min($geminiConf, 45);
                 $plant['is_confident_species'] = false;
-                $plant['_reject_note'] = "Terdapat beberapa jenis tanaman yang tampak mirip ({$gemNameRaw} dan {$topPnRawSci}). Tambahkan foto batang, bunga, atau buah agar lebih pasti.";
+                $plant['_reject_note'] = "Ciri daun masih mirip dengan beberapa jenis lain ({$gemNameRaw} dan {$topPnRawSci}). Tambahkan foto batang, bunga, atau buah agar lebih pasti.";
             } elseif ($topPnScore >= 35.0 && $topPnScore < 55.0 && $topPnBin !== '' && !$isIgnoredCold) {
                 // Konflik sedang Pl@ntNet vs Gemini -> tahan dari tebakan yakin & jangan simpan ke global
                 $plant['confidence'] = min($geminiConf, 48);
                 $plant['is_confident_species'] = false;
-                $plant['_reject_note'] = "Terdapat beberapa jenis tanaman yang tampak mirip ({$gemNameRaw}, " . implode(', ', array_slice($runnerUps, 0, 2)) . "). Tambahkan foto batang, bunga, atau buah agar lebih pasti.";
+                $plant['_reject_note'] = "Ciri daun masih mirip dengan beberapa jenis lain ({$gemNameRaw}, " . implode(', ', array_slice($runnerUps, 0, 2)) . "). Tambahkan foto batang, bunga, atau buah agar lebih pasti.";
             } elseif ($topPnScore >= 20.0 && $topPnScore < 35.0 && $topPnBin !== '' && !$isIgnoredCold) {
                 // Ketidaksepakatan ringan -> lolos hanya bila visual sangat tegas (>=85%), tetap bertanda perlu verifikasi
                 if ($isConf && $geminiConf >= 85) {
@@ -2174,7 +2174,7 @@ PROMPT;
                 } else {
                     $plant['confidence'] = min($geminiConf, 48);
                     $plant['is_confident_species'] = false;
-                    $plant['_reject_note'] = "Terdapat beberapa jenis tanaman yang tampak mirip (" . implode(', ', array_slice($runnerUps, 0, 2)) . "). Tambahkan foto batang, bunga, atau buah agar lebih pasti.";
+                    $plant['_reject_note'] = "Ciri daun masih mirip dengan beberapa jenis lain (" . implode(', ', array_slice($runnerUps, 0, 2)) . "). Tambahkan foto batang, bunga, atau buah agar lebih pasti.";
                 }
             } else {
                 // Pl@ntNet tidak aktif / skor < 20% / spesies asing -> hormati kejujuran skor Gemini tanpa inflasi

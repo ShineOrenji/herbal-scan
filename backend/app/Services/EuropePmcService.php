@@ -106,7 +106,7 @@ class EuropePmcService
                 $title = trim(strip_tags((string) ($article['title'] ?? '')));
                 $year = (int) ($article['pubYear'] ?? 0);
 
-                if ($doi === '' || $title === '' || $year < self::MIN_YEAR) {
+                if ($doi === '' || $title === '' || $year < self::MIN_YEAR || !$this->isRelevantBotanicalPaper($title, $doi, $scientificName)) {
                     continue;
                 }
 
@@ -137,6 +137,41 @@ class EuropePmcService
         }
     }
 
+    private function isRelevantBotanicalPaper(string $title, string $doi, string $scientificName): bool
+    {
+        $lowerDoi = strtolower(trim($doi));
+        if (preg_match('/^\s*correction\s*[:\-]/i', $title) || preg_match('/\b(retraction note|retracted|erratum|corrigendum|expression of concern|author correction|publisher correction|withdrawn)\b/i', $title)) {
+            return false;
+        }
+        $badPrefixes = [
+            '10.1109/', '10.1145/', '10.1063/', '10.1103/', '10.3847/',
+            '10.1088/1748-', '10.1088/0004-', '10.1088/1538-',
+            '10.1088/1361-', '10.1088/1475-',
+            '10.21203/rs.', '10.1101/', '10.20944/preprints', '10.31219/', '10.22541/', '10.2139/ssrn.',
+        ];
+        foreach ($badPrefixes as $pfx) {
+            if (str_contains($lowerDoi, $pfx)) {
+                return false;
+            }
+        }
+
+        $badPattern = '/\b(telescope|beam|collider|hadron|galaxy|galaxies|cosmolog\w*|astrophys\w*|quantum|semiconductor|transistor|blockchain|kubernetes|compiler|speech recognition|autonomous vehicle|radar|antenna|turbine|aircraft|aerospace|cryptocurrency|software architecture|rolling element bearings?)\b/i';
+        if (preg_match($badPattern, $title)) {
+            return false;
+        }
+
+        $parts = array_values(array_filter(preg_split('/\s+/', strtolower(trim($scientificName)))));
+        if (count($parts) >= 2) {
+            $genus = preg_quote($parts[0], '/');
+            $epithet = preg_quote($parts[1], '/');
+            if (!preg_match('/\b' . $genus . '\b/i', $title) || !preg_match('/\b' . $epithet . '\b/i', $title)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private function queryCrossref(string $scientificName, int $limit): array
     {
         try {
@@ -150,7 +185,7 @@ class EuropePmcService
                 ->get('https://api.crossref.org/works', [
                     'query.title' => $scientificName,
                     'filter' => 'type:journal-article,from-pub-date:' . self::MIN_YEAR . '-01-01',
-                    'rows' => $limit + 4,
+                    'rows' => $limit + 12,
                     'sort' => 'is-referenced-by-count',
                     'order' => 'desc',
                 ]);
@@ -165,7 +200,7 @@ class EuropePmcService
             foreach ($items as $work) {
                 $doi = trim((string) ($work['DOI'] ?? ''));
                 $titleArr = $work['title'] ?? [];
-                $title = trim(strip_tags((string) (is_array($titleArr) ? ($titleArr[0] ?? '') : $titleArr)));
+                $title = trim((string) preg_replace('/\s+/', ' ', strip_tags(html_entity_decode((string) (is_array($titleArr) ? ($titleArr[0] ?? '') : $titleArr), ENT_QUOTES | ENT_HTML5, 'UTF-8'))));
                 $year = (int) ($work['published']['date-parts'][0][0] ?? 0);
 
                 if ($doi === '' || $title === '' || $year < self::MIN_YEAR) {
@@ -216,9 +251,9 @@ class EuropePmcService
                     'User-Agent' => 'HerbalScan-BotanicalApp/1.0',
                 ])
                 ->get('https://api.openalex.org/works', [
-                    'search' => $scientificName,
+                    'search' => '"' . $scientificName . '"',
                     'filter' => 'has_doi:true,type:article,from_publication_date:' . self::MIN_YEAR . '-01-01',
-                    'per-page' => $limit + 4,
+                    'per-page' => $limit + 12,
                     'sort' => 'cited_by_count:desc',
                 ]);
 
@@ -231,10 +266,10 @@ class EuropePmcService
 
             foreach ($results as $work) {
                 $rawDoi = trim((string) ($work['doi'] ?? ''));
-                $title = trim(strip_tags((string) ($work['title'] ?? '')));
+                $title = trim((string) preg_replace('/\s+/', ' ', strip_tags(html_entity_decode((string) ($work['title'] ?? ''), ENT_QUOTES | ENT_HTML5, 'UTF-8'))));
                 $year = (int) ($work['publication_year'] ?? 0);
 
-                if ($rawDoi === '' || $title === '' || $year < self::MIN_YEAR) {
+                if ($rawDoi === '' || $title === '' || $year < self::MIN_YEAR || !$this->isRelevantBotanicalPaper($title, $rawDoi, $scientificName)) {
                     continue;
                 }
 

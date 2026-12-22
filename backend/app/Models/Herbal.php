@@ -51,6 +51,7 @@ class Herbal extends Model
             'curcuma mangga', 'zingiber officinale', 'boesenbergia rotunda',
             'alpinia purpurata', 'piper betle', 'peperomia pellucida',
             'tagetes erecta', 'cosmos caudatus', 'anredera cordifolia',
+            'manihot esculenta', 'cnidoscolus aconitifolius',
         ];
         foreach ($safeSpeciesPrefixes as $safePrefix) {
             if (str_starts_with($s, $safePrefix)) {
