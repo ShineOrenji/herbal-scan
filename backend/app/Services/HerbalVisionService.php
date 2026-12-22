@@ -1280,7 +1280,7 @@ PROMPT;
             'detected_plants' => [
                 [
                     'botanical_key_check' => [
-                        'leaf_lobes_and_margin' => 'Pencocokan sementara Pl@ntNet (analisis visual mendalam sedang sibuk).',
+                        'leaf_lobes_and_margin' => 'Pencocokan awal berdasarkan bentuk umum (detail lanjutan sedang sibuk).',
                         'venation_and_surface' => "Famili botani: {$family}.",
                         'lookalike_differentiation' => 'Perlu verifikasi ulang bersama ciri batang, bunga, atau buah.',
                     ],
@@ -2154,12 +2154,12 @@ PROMPT;
                 // Konflik kuat Pl@ntNet vs Gemini -> jangan menebak dan jangan kotori katalog global
                 $plant['confidence'] = min($geminiConf, 45);
                 $plant['is_confident_species'] = false;
-                $plant['_reject_note'] = "Hasil visual dan basis data Pl@ntNet berbeda: analisis visual menduga {$gemNameRaw} ({$gemSciRaw}), sedangkan Pl@ntNet mengarah ke {$topPnRawSci} ({$topPnScore}%).";
+                $plant['_reject_note'] = "Terdapat beberapa jenis tanaman yang tampak mirip ({$gemNameRaw} dan {$topPnRawSci}). Tambahkan foto batang, bunga, atau buah agar lebih pasti.";
             } elseif ($topPnScore >= 35.0 && $topPnScore < 55.0 && $topPnBin !== '' && !$isIgnoredCold) {
                 // Konflik sedang Pl@ntNet vs Gemini -> tahan dari tebakan yakin & jangan simpan ke global
                 $plant['confidence'] = min($geminiConf, 48);
                 $plant['is_confident_species'] = false;
-                $plant['_reject_note'] = "Hasil visual dan Pl@ntNet berbeda: analisis visual menduga {$gemNameRaw} ({$gemSciRaw}, {$geminiConf}%), sedangkan Pl@ntNet mengarah ke " . implode(', ', array_slice($runnerUps, 0, 2)) . ".";
+                $plant['_reject_note'] = "Terdapat beberapa jenis tanaman yang tampak mirip ({$gemNameRaw}, " . implode(', ', array_slice($runnerUps, 0, 2)) . "). Tambahkan foto batang, bunga, atau buah agar lebih pasti.";
             } elseif ($topPnScore >= 20.0 && $topPnScore < 35.0 && $topPnBin !== '' && !$isIgnoredCold) {
                 // Ketidaksepakatan ringan -> lolos hanya bila visual sangat tegas (>=85%), tetap bertanda perlu verifikasi
                 if ($isConf && $geminiConf >= 85) {
