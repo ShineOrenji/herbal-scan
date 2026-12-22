@@ -46,7 +46,7 @@ class HerbalVisionService
             $hashSeed = $base64Image . '_' . $extraHashPart . '_' . $engineTag;
         }
         $normalizedHash = hash('sha256', $hashSeed);
-        $cacheKey = "herbal_vision_pool_v62_{$normalizedHash}";
+        $cacheKey = "herbal_vision_pool_v63_{$normalizedHash}";
         $cached = Cache::get($cacheKey);
         if (is_array($cached) && !empty($cached['detected_plants'])) {
             return $cached;
@@ -193,6 +193,7 @@ class HerbalVisionService
         $traitsList = [];
         $anyToxicLookalike = false;
 
+        $tieBreakerCalls = 0;
         foreach ($specimens as $idx => $spec) {
             $cropCands = is_array($spec['_pn_crop_candidates'] ?? null) ? $spec['_pn_crop_candidates'] : null;
             if ($cropCands !== null && !empty($cropCands)) {
@@ -208,6 +209,18 @@ class HerbalVisionService
             }
 
             $decision = $this->evaluateSpecimenConsensus($spec, $plantPn);
+            if (!empty($decision['needs_tiebreaker']) && $tieBreakerCalls < 2) {
+                $tieBreakerCalls++;
+                $decision = $this->runVisualTieBreaker(
+                    $imageParts,
+                    $rawBytes,
+                    $totalSpecs,
+                    $decision,
+                    $stage1['rotatedKeys'],
+                    $stage1['models'],
+                    $stage1['workingModel']
+                );
+            }
             if ($decision['observed_traits'] !== '') {
                 $traitsList[] = $decision['observed_traits'];
             }
@@ -447,6 +460,8 @@ PROMPT;
             ? array_map(fn ($x) => max(0, min(1000, (int) $x)), array_slice($rawBox, 0, 4))
             : [100, 100, 900, 900];
 
+        $getGenus = fn (string $bin): string => strtolower((string) (explode(' ', trim($bin))[0] ?? ''));
+
         $gCands = [];
         foreach (is_array($spec['candidates'] ?? null) ? $spec['candidates'] : [] as $c) {
             $sci = trim((string) ($c['scientific_name'] ?? ''));
@@ -534,6 +549,7 @@ PROMPT;
             }
             return [
                 'accepted' => false,
+                'needs_tiebreaker' => false,
                 'chosen' => null,
                 'top_3' => array_slice($top3, 0, 3),
                 'reason' => 'Foto belum cukup jelas untuk mengunci kandidat spesies.',
@@ -554,7 +570,6 @@ PROMPT;
         }
 
         if ($p1 !== null && $p1['score'] >= 20.0 && $p1['bin'] !== $g1['bin']) {
-            // Tampilkan konflik langsung di top_3: kandidat utama Gemini + kandidat utama Pl@ntNet + runner-up Gemini
             $pushTop3($g1['scientific_name'], $g1['bin'], $g1['prob'], [], 'visual', $g1['why']);
             $pushTop3($p1['scientific_name'], $p1['bin'], $p1['score'], $p1['common_names'], 'plantnet', 'Kandidat teratas Pl@ntNet.');
             if ($g2 !== null) {
@@ -576,12 +591,27 @@ PROMPT;
         $g2Prob = $g2 !== null ? $g2['prob'] : 0.0;
         $margin = $g1Prob - $g2Prob;
 
+        // Agregasi peluang per genus agar spesies se-genus (mis. Tagetes erecta/patula/minuta) tidak dianggap ragu
+        $genusTotals = [];
+        foreach (array_slice($gCands, 0, 3) as $gc) {
+            $gn = $getGenus($gc['bin']);
+            if ($gn !== '') {
+                $genusTotals[$gn] = ($genusTotals[$gn] ?? 0.0) + $gc['prob'];
+            }
+        }
+        $g1Genus = $getGenus($g1['bin']);
+        $g1GenusTotal = $genusTotals[$g1Genus] ?? $g1Prob;
+        $p1Genus = $p1 !== null ? $getGenus($p1['bin']) : '';
         $p1Score = $p1 !== null ? $p1['score'] : 0.0;
+
         $matchPnForG1 = null;
+        $pnGenusTop = null;
         foreach (array_slice($pnValid, 0, 3) as $pc) {
-            if ($pc['bin'] === $g1['bin']) {
+            if ($matchPnForG1 === null && $pc['bin'] === $g1['bin']) {
                 $matchPnForG1 = $pc['score'];
-                break;
+            }
+            if ($pnGenusTop === null && $getGenus($pc['bin']) === $g1Genus) {
+                $pnGenusTop = $pc;
             }
         }
         $matchGemForP1 = null;
@@ -602,42 +632,93 @@ PROMPT;
         $rejectReason = '';
 
         if ($p1 !== null && $p1['bin'] === $g1['bin'] && $p1Score >= 25.0 && $g1Prob >= 35.0) {
-            // Kasus A: Sepakat top-1 antara Gemini visual netral & Pl@ntNet
+            // Kasus A: Sepakat top-1 spesies
             $acceptedSci = $g1['scientific_name'];
             $acceptedBin = $g1['bin'];
             $acceptedConf = min(96, max(70, (int) round(($p1Score * 0.55) + ($g1Prob * 0.45))));
             $commonFallback = $p1['common_names'];
             $matchSource = 'consensus_top1';
-        } elseif ($matchPnForG1 !== null && $matchPnForG1 >= 18.0 && $g1Prob >= 50.0) {
+        } elseif ($matchPnForG1 !== null && $matchPnForG1 >= 18.0 && $g1Prob >= 45.0) {
             // Kasus B1: Pilihan #1 Gemini masuk top-3 Pl@ntNet
             $acceptedSci = $g1['scientific_name'];
             $acceptedBin = $g1['bin'];
-            $acceptedConf = min(86, max(62, (int) round(($g1Prob * 0.65) + ($matchPnForG1 * 0.35))));
+            $acceptedConf = min(88, max(64, (int) round(($g1Prob * 0.65) + ($matchPnForG1 * 0.35))));
             $matchSource = 'consensus_top3_gemini';
         } elseif ($p1 !== null && $p1Score >= 45.0 && $matchGemForP1 !== null && $matchGemForP1 >= 20.0 && $g1Prob < 60.0) {
-            // Kasus B2: Pl@ntNet kuat (>=45%) dan sudah masuk top-3 Gemini sementara Gemini sendiri masih ragu
+            // Kasus B2: Pl@ntNet kuat dan masuk top-3 Gemini
             $acceptedSci = $p1['scientific_name'];
             $acceptedBin = $p1['bin'];
             $acceptedConf = min(88, max(64, (int) round(($p1Score * 0.65) + ($matchGemForP1 * 0.35))));
             $commonFallback = $p1['common_names'];
             $matchSource = 'consensus_top3_plantnet';
-        } elseif (
-            $p1 !== null
-            && $p1Score >= 60.0
-            && $g1Prob <= 55.0
-            && !$this->isKnownToxicSpecies($g1['scientific_name'])
-        ) {
-            // Kasus B3: Pl@ntNet kuat (>=60%) & konsisten pada basis data botani, sementara visual Gemini ragu (<=55%)
-            $acceptedSci = $p1['scientific_name'];
-            $acceptedBin = $p1['bin'];
-            $acceptedConf = min(82, max(60, (int) round($p1Score)));
-            $commonFallback = $p1['common_names'];
-            $matchSource = 'plantnet_strong_over_uncertain_visual';
-        } elseif ($p1 !== null && $p1Score >= 35.0 && $p1['bin'] !== $g1['bin'] && $matchPnForG1 === null) {
-            // Kasus C: Konflik nyata Pl@ntNet vs Gemini
-            $rejectReason = "Analisis visual ({$g1['scientific_name']}, ~" . round($g1Prob) . "%) dan Pl@ntNet ({$p1['scientific_name']}, " . round($p1Score) . "%) tidak sepakat.";
-        } elseif ($p1 !== null && $p1Score >= 20.0 && $p1Score < 35.0 && $p1['bin'] !== $g1['bin'] && $matchPnForG1 === null) {
-            // Kasus D: Ketidaksepakatan ringan -> lolos hanya bila Gemini sangat tegas (margin >= 45%)
+        } elseif ($pnGenusTop !== null && $pnGenusTop['score'] >= 30.0 && $g1GenusTotal >= 65.0) {
+            // Kasus B2b: Sepakat di level genus (mis. dua spesies dalam genus Tagetes/Piper/Citrus)
+            if ($p1 !== null && $p1Genus === $g1Genus && $p1Score >= 50.0 && $p1Score > $g1Prob) {
+                $acceptedSci = $p1['scientific_name'];
+                $acceptedBin = $p1['bin'];
+                $commonFallback = $p1['common_names'];
+            } else {
+                $acceptedSci = $g1['scientific_name'];
+                $acceptedBin = $g1['bin'];
+                $commonFallback = $pnGenusTop['common_names'];
+            }
+            $acceptedConf = min(82, max(62, (int) round(($g1GenusTotal * 0.40) + ($pnGenusTop['score'] * 0.60))));
+            $matchSource = 'consensus_same_genus';
+        } elseif ($p1 !== null && $p1Score >= 25.0 && $p1['bin'] !== $g1['bin'] && $matchPnForG1 === null) {
+            // Kasus C (v63): Tidak lagi menimpa buta lintas genus -> picu Stage-1B Randomized Visual Tie-Breaker
+            $pool = [
+                [
+                    'scientific_name' => $g1['scientific_name'],
+                    'bin' => $g1['bin'],
+                    'source' => 'visual',
+                    'score' => $g1Prob,
+                    'common_names' => [],
+                    'why' => $g1['why'],
+                ],
+                [
+                    'scientific_name' => $p1['scientific_name'],
+                    'bin' => $p1['bin'],
+                    'source' => 'plantnet',
+                    'score' => $p1Score,
+                    'common_names' => $p1['common_names'],
+                    'why' => 'Kandidat teratas Pl@ntNet.',
+                ],
+            ];
+            if (
+                $g2 !== null
+                && $g2['bin'] !== $p1['bin']
+                && $getGenus($g2['bin']) !== $g1Genus
+                && $getGenus($g2['bin']) !== $p1Genus
+                && ($g2['prob'] >= 20.0 || $this->isKnownToxicSpecies($g2['scientific_name']))
+            ) {
+                $pool[] = [
+                    'scientific_name' => $g2['scientific_name'],
+                    'bin' => $g2['bin'],
+                    'source' => 'visual',
+                    'score' => $g2['prob'],
+                    'common_names' => [],
+                    'why' => $g2['why'],
+                ];
+            }
+
+            return [
+                'accepted' => false,
+                'needs_tiebreaker' => true,
+                'tiebreaker_pool' => $pool,
+                'g1_bin' => $g1['bin'],
+                'g1_prob' => $g1Prob,
+                'g1_genus_total' => $g1GenusTotal,
+                'p1_bin' => $p1['bin'],
+                'p1_score' => $p1Score,
+                'box_2d' => $box,
+                'plant_pn' => $plantPn,
+                'top_3' => array_slice($top3, 0, 3),
+                'reason' => "Analisis visual ({$g1['scientific_name']}, ~" . round($g1Prob) . "%) dan Pl@ntNet ({$p1['scientific_name']}, " . round($p1Score) . "%) tidak sepakat.",
+                'has_toxic_lookalike' => $hasToxic,
+                'observed_traits' => $traits,
+            ];
+        } elseif ($p1 !== null && $p1Score >= 20.0 && $p1Score < 25.0 && $p1['bin'] !== $g1['bin'] && $matchPnForG1 === null) {
+            // Kasus D: Sinyal Pl@ntNet lemah tapi berbeda spesies -> lolos hanya bila Gemini sangat tegas
             if ($g1Prob >= 80.0 && $margin >= 45.0) {
                 $acceptedSci = $g1['scientific_name'];
                 $acceptedBin = $g1['bin'];
@@ -647,12 +728,17 @@ PROMPT;
                 $rejectReason = "Identifikasi belum sepakat antara analisis visual ({$g1['scientific_name']}, ~" . round($g1Prob) . "%) dan Pl@ntNet ({$p1['scientific_name']}, " . round($p1Score) . "%).";
             }
         } else {
-            // Kasus E: Tanpa sinyal Pl@ntNet kuat -> murni gerbang matematika Stage-1
+            // Kasus E: Tanpa sinyal Pl@ntNet kuat -> murni gerbang matematika + agregasi genus Stage-1
             if ($g1Prob >= 65.0 && $margin >= 25.0) {
                 $acceptedSci = $g1['scientific_name'];
                 $acceptedBin = $g1['bin'];
                 $acceptedConf = min(84, (int) round($g1Prob));
                 $matchSource = 'gemini_stage1_clear';
+            } elseif ($g1GenusTotal >= 85.0 && $g1Prob >= 55.0 && $g1Prob >= ($g2Prob * 1.8)) {
+                $acceptedSci = $g1['scientific_name'];
+                $acceptedBin = $g1['bin'];
+                $acceptedConf = min(74, max(58, (int) round($g1Prob)));
+                $matchSource = 'gemini_stage1_genus_dominant';
             } else {
                 $rejectReason = "Ciri daun terlalu ambigu (peluang tertinggi " . round($g1Prob) . "%, selisih dari kandidat kedua hanya " . round($margin) . "%).";
             }
@@ -661,6 +747,7 @@ PROMPT;
         if ($acceptedSci === null) {
             return [
                 'accepted' => false,
+                'needs_tiebreaker' => false,
                 'chosen' => null,
                 'top_3' => array_slice($top3, 0, 3),
                 'reason' => $rejectReason,
@@ -671,6 +758,7 @@ PROMPT;
 
         return [
             'accepted' => true,
+            'needs_tiebreaker' => false,
             'chosen' => [
                 'scientific_name' => $acceptedSci,
                 'canonical_binomial' => $acceptedBin,
@@ -693,8 +781,228 @@ PROMPT;
     }
 
     /**
-     * Stage-2 (teks saja): susun metadata etnobotani & peringatan keamanan untuk spesies yang sudah lolos.
+     * Stage-1B: Verifikasi visual pembeda secara netral & urutan kandidat diacak saat Gemini vs Pl@ntNet konflik.
      */
+    private function runVisualTieBreaker(
+        array $imageParts,
+        string $rawBytes,
+        int $totalSpecs,
+        array $decision,
+        array $rotatedKeys,
+        array $models,
+        ?string $preferredModel
+    ): array {
+        $pool = is_array($decision['tiebreaker_pool'] ?? null) ? $decision['tiebreaker_pool'] : [];
+        if (count($pool) < 2) {
+            $decision['needs_tiebreaker'] = false;
+            return $decision;
+        }
+
+        $poolByBin = [];
+        $shuffled = $pool;
+        foreach ($pool as $item) {
+            $poolByBin[$item['bin']] = $item;
+        }
+        // Acak urutan kandidat agar model tidak bias memilih opsi pertama
+        shuffle($shuffled);
+
+        $optionLines = [];
+        foreach ($shuffled as $idx => $cand) {
+            $num = $idx + 1;
+            $optionLines[] = "{$num}. {$cand['scientific_name']}";
+        }
+        $optionsText = implode("
+", $optionLines);
+
+        $tbPrompt = <<<PROMPT
+Anda adalah ahli taksonomi botani. Dua sistem tidak sepakat pada tanaman di foto. Bandingkan HANYA kandidat berikut secara netral berdasarkan ciri morfologi nyata yang tampak langsung pada foto (warna dan bentuk bunga, susunan/lekukan/tepi daun, tangkai/pangkal daun, batang, getah, bulu/duri):
+{$optionsText}
+
+Kembalikan HANYA JSON valid:
+{
+  "selected_scientific_name": "Salin persis nama ilmiah dari daftar di atas, atau UNCERTAIN",
+  "confidence_level": "high",
+  "visible_distinguishing_features": "1 kalimat ciri fisik pembeda yang benar-benar terlihat di foto",
+  "eliminated_reason": "1 kalimat alasan mengapa kandidat lain tidak cocok"
+}
+
+Aturan ketat:
+- Nilai "confidence_level" hanya boleh "high", "medium", atau "low".
+- JANGAN menebak paksa! Jika ciri pembeda antar kandidat tidak terlihat jelas di foto (misalnya hanya daun muda/polos tanpa bunga/batang/pangkal khas), WAJIB jawab "UNCERTAIN".
+PROMPT;
+
+        $tbImages = $imageParts;
+        if ($totalSpecs > 1) {
+            $cropped = $this->cropSpecimenImagePart($rawBytes, $decision['box_2d'] ?? [0, 0, 1000, 1000]);
+            if ($cropped !== null) {
+                $tbImages = [$cropped];
+            } else {
+                $tbImages = [reset($imageParts)];
+            }
+        }
+
+        $orderedModels = $models;
+        if ($preferredModel !== null && in_array($preferredModel, $orderedModels, true)) {
+            $orderedModels = array_values(array_unique([$preferredModel, ...$orderedModels]));
+        }
+
+        $decoded = null;
+        $parts = array_merge($tbImages, [['text' => $tbPrompt]]);
+
+        foreach (array_slice($rotatedKeys, 0, 2) as $keyIdx => $currentKey) {
+            foreach ($orderedModels as $model) {
+                $genConfig = [
+                    'temperature' => 0.0,
+                    'responseMimeType' => 'application/json',
+                ];
+                if ($model === 'gemini-3.5-flash-lite') {
+                    $genConfig['thinkingConfig'] = ['thinkingLevel' => 'MINIMAL'];
+                }
+                try {
+                    $endpoint = "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$currentKey}";
+                    $response = Http::withOptions(['force_ip_resolve' => 'v4', 'version' => 1.1])
+                        ->connectTimeout(3)
+                        ->timeout(10)
+                        ->withHeaders(['Content-Type' => 'application/json', 'Expect' => ''])
+                        ->post($endpoint, [
+                            'contents' => [['parts' => $parts]],
+                            'generationConfig' => $genConfig,
+                        ]);
+
+                    if ($response->successful()) {
+                        $tryJson = $this->decodeRawJsonObject($this->extractGeminiText($response->json()));
+                        if (is_array($tryJson) && isset($tryJson['selected_scientific_name'])) {
+                            $decoded = $tryJson;
+                            break 2;
+                        }
+                    }
+                } catch (\Throwable $e) {
+                    Log::warning("Stage-1B TieBreaker [Key#" . ($keyIdx + 1) . "][{$model}]: " . $e->getMessage());
+                }
+            }
+        }
+
+        $decision['needs_tiebreaker'] = false;
+        if (!is_array($decoded)) {
+            return $decision;
+        }
+
+        $rawSelected = trim((string) ($decoded['selected_scientific_name'] ?? ''));
+        $confLevel = strtolower(trim((string) ($decoded['confidence_level'] ?? 'low')));
+        $visFeat = trim((string) ($decoded['visible_distinguishing_features'] ?? ''));
+
+        if ($rawSelected === '' || strtoupper($rawSelected) === 'UNCERTAIN' || $confLevel === 'low') {
+            if ($visFeat !== '') {
+                $decision['reason'] = trim($decision['reason'] . " ({$visFeat})");
+            }
+            return $decision;
+        }
+
+        $selBin = $this->normalizeSpeciesSynonym($this->canonicalScientificName($rawSelected));
+        if (!isset($poolByBin[$selBin])) {
+            return $decision;
+        }
+
+        $winner = $poolByBin[$selBin];
+        $winnerToxic = $this->isKnownToxicSpecies($winner['scientific_name']);
+        $hasToxicRisk = !empty($decision['has_toxic_lookalike']);
+
+        // Pengaman ketat: bila ada kandidat beracun di daftar konflik dan pemenangnya aman, wajib high confidence
+        if ($hasToxicRisk && !$winnerToxic && $confLevel !== 'high') {
+            $decision['reason'] = trim($decision['reason'] . ' Verifikasi pembeda belum cukup tegas di tengah adanya spesies mirip beracun.');
+            return $decision;
+        }
+
+        $g1Prob = (float) ($decision['g1_prob'] ?? 50.0);
+        $g1GenusTotal = (float) ($decision['g1_genus_total'] ?? $g1Prob);
+        $p1Score = (float) ($decision['p1_score'] ?? 50.0);
+
+        if ($selBin === ($decision['p1_bin'] ?? '')) {
+            $acceptedConf = $confLevel === 'high'
+                ? min(84, max(66, (int) round($p1Score)))
+                : min(74, max(60, (int) round($p1Score * 0.92)));
+            $matchSource = 'visual_tiebreaker_plantnet';
+        } elseif ($selBin === ($decision['g1_bin'] ?? '')) {
+            $baseScore = max($g1Prob, $g1GenusTotal * 0.78);
+            $acceptedConf = $confLevel === 'high'
+                ? min(84, max(66, (int) round($baseScore)))
+                : min(74, max(60, (int) round($g1Prob)));
+            $matchSource = 'visual_tiebreaker_gemini';
+        } else {
+            $acceptedConf = $confLevel === 'high' ? 70 : 62;
+            $matchSource = 'visual_tiebreaker_alt';
+        }
+
+        $toxicLookalikes = array_values(array_map(
+            fn ($t) => strcasecmp($t['name'], $t['scientific_name']) === 0 ? $t['scientific_name'] : "{$t['name']} ({$t['scientific_name']})",
+            array_filter($decision['top_3'] ?? [], fn ($t) => !empty($t['is_toxic']))
+        ));
+
+        return [
+            'accepted' => true,
+            'needs_tiebreaker' => false,
+            'chosen' => [
+                'scientific_name' => $winner['scientific_name'],
+                'canonical_binomial' => $winner['bin'],
+                'confidence' => $acceptedConf,
+                'box_2d' => $decision['box_2d'] ?? [100, 100, 900, 900],
+                'observed_traits' => $visFeat !== '' ? $visFeat : (string) ($decision['observed_traits'] ?? ''),
+                'common_fallback' => is_array($winner['common_names'] ?? null) ? $winner['common_names'] : [],
+                'match_source' => $matchSource,
+                'toxic_lookalikes' => $toxicLookalikes,
+                '_pn_crop_candidates' => is_array($decision['plant_pn'] ?? null) ? $decision['plant_pn'] : [],
+            ],
+            'top_3' => [],
+            'reason' => '',
+            'has_toxic_lookalike' => $hasToxicRisk,
+            'observed_traits' => $visFeat !== '' ? $visFeat : (string) ($decision['observed_traits'] ?? ''),
+        ];
+    }
+
+    private function cropSpecimenImagePart(string $rawBytes, array $box): ?array
+    {
+        if (!function_exists('imagecreatefromstring') || count($box) < 4) {
+            return null;
+        }
+        $y1 = (int) $box[0];
+        $x1 = (int) $box[1];
+        $y2 = (int) $box[2];
+        $x2 = (int) $box[3];
+        if (($y2 - $y1) >= 850 && ($x2 - $x1) >= 850) {
+            return null;
+        }
+        $src = @imagecreatefromstring($rawBytes);
+        if ($src === false) {
+            return null;
+        }
+        $w = imagesx($src);
+        $h = imagesy($src);
+        $padX = (int) round((($x2 - $x1) / 1000.0) * $w * 0.06);
+        $padY = (int) round((($y2 - $y1) / 1000.0) * $h * 0.06);
+        $rx = max(0, (int) floor(($x1 / 1000.0) * $w) - $padX);
+        $ry = max(0, (int) floor(($y1 / 1000.0) * $h) - $padY);
+        $rw = min($w - $rx, max(32, (int) ceil((($x2 - $x1) / 1000.0) * $w) + ($padX * 2)));
+        $rh = min($h - $ry, max(32, (int) ceil((($y2 - $y1) / 1000.0) * $h) + ($padY * 2)));
+        $crop = @imagecrop($src, ['x' => $rx, 'y' => $ry, 'width' => $rw, 'height' => $rh]);
+        $src = null;
+        if ($crop === false) {
+            return null;
+        }
+        ob_start();
+        imagejpeg($crop, null, 88);
+        $bytes = ob_get_clean();
+        $crop = null;
+        if (!is_string($bytes) || $bytes === '') {
+            return null;
+        }
+        return [
+            'inline_data' => [
+                'mime_type' => 'image/jpeg',
+                'data' => base64_encode($bytes),
+            ],
+        ];
+    }
+
     private function enrichConfirmedPlantsWithStage2(array $accepted, array $rotatedKeys, array $models, ?string $preferredModel): array
     {
         $itemsForPrompt = [];
@@ -1078,46 +1386,37 @@ PROMPT;
         );
 
         $ext = str_contains($mimeType, 'png') ? 'png' : 'jpg';
+        $imagesToQuery = [['bytes' => $rawBytes, 'ext' => $ext]];
+        foreach (array_slice($extraOptimized, 0, 2) as $extraItem) {
+            $eExt = str_contains($extraItem['mime_type'], 'png') ? 'png' : 'jpg';
+            $imagesToQuery[] = ['bytes' => $extraItem['bytes'], 'ext' => $eExt];
+        }
 
         foreach ($rotatedKeys as $keyIdx => $pnKey) {
             try {
                 $url = 'https://my-api.plantnet.org/v2/identify/all?api-key=' . urlencode($pnKey)
                     . '&no-reject=true&lang=id';
 
-                $imagesToQuery = [['bytes' => $rawBytes, 'ext' => $ext, 'label' => 'Foto 1']];
-                foreach (array_slice($extraOptimized, 0, 2) as $eIdx => $extraItem) {
-                    $eExt = str_contains($extraItem['mime_type'], 'png') ? 'png' : 'jpg';
-                    $imagesToQuery[] = ['bytes' => $extraItem['bytes'], 'ext' => $eExt, 'label' => 'Foto ' . ($eIdx + 2)];
-                }
-
-                $combinedResults = [];
-                $lastFailureStatus = null;
-                foreach ($imagesToQuery as $qItem) {
-                    $response = Http::withOptions([
-                        'force_ip_resolve' => 'v4',
-                    ])
+                // Kirim semua sudut foto tanaman yang sama dalam 1 permintaan multipart agar bunga+daun dinilai bersama
+                $buildPost = function (array $batch) use ($url) {
+                    $req = Http::withOptions(['force_ip_resolve' => 'v4'])
                         ->connectTimeout(3)
-                        ->timeout(5)
-                        ->attach('images', $qItem['bytes'], "specimen.{$qItem['ext']}")
-                        ->post($url, ['organs' => 'auto']);
-
-                    if ($response->successful()) {
-                        $rows = $response->json('results');
-                        if (is_array($rows)) {
-                            foreach (array_slice($rows, 0, 3) as $row) {
-                                $row['_source_photo'] = $qItem['label'];
-                                $combinedResults[] = $row;
-                            }
-                        }
-                    } else {
-                        $lastFailureStatus = $response->status();
-                        break;
+                        ->timeout(count($batch) > 1 ? 8 : 5);
+                    foreach ($batch as $idx => $img) {
+                        $req = $req->attach('images', $img['bytes'], "specimen_{$idx}.{$img['ext']}")
+                            ->attach('organs', 'auto');
                     }
+                    return $req->post($url);
+                };
+
+                $response = $buildPost($imagesToQuery);
+                if (count($imagesToQuery) > 1 && in_array($response->status(), [400, 413, 422], true)) {
+                    Log::info('PlantNet multi-image fallback ke Foto 1 (' . $response->status() . ')');
+                    $response = $buildPost([$imagesToQuery[0]]);
                 }
 
-                if ($lastFailureStatus === null && !empty($combinedResults)) {
-                    usort($combinedResults, fn ($a, $b) => ((float) ($b['score'] ?? 0)) <=> ((float) ($a['score'] ?? 0)));
-                    $results = $combinedResults;
+                if ($response->successful()) {
+                    $results = $response->json('results');
                     if (!is_array($results) || empty($results)) {
                         return [];
                     }
@@ -1157,9 +1456,7 @@ PROMPT;
                     return $candidates;
                 }
 
-                $status = $lastFailureStatus ?? 503;
-
-                
+                $status = $response->status();
                 Log::warning("PlantNet Pool [Key#" . ($keyIdx + 1) . "] gagal ({$status}): " . $response->body());
 
                 if (!in_array($status, [401, 403, 429, 500, 502, 503], true)) {

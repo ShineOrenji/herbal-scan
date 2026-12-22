@@ -651,16 +651,12 @@ class HerbalController extends Controller
             $strippedColorSlug . '_hijau',
             $rawSlug . '_beracun',
         ])));
-        $herbal = Herbal::whereIn('slug', $slugCandidates)->first();
-        if (!$herbal) {
-            $herbal = Herbal::whereRaw('LOWER(name) = ?', [strtolower($commonName)])
-                ->orWhereRaw('LOWER(name) = ?', [strtolower($baseNameWithoutTag)])
-                ->first();
-        }
-
+        $herbal = null;
         $isDistinctCultivar = str_contains($rawSlug, 'aglonema_merah') || str_contains($rawSlug, 'aglonema_pink');
-        if (!$herbal && !$isDistinctCultivar && $canonicalScientific !== '' && !str_ends_with(strtolower($canonicalScientific), ' hybrid')) {
-            $sciParts = array_values(array_filter(explode(' ', $canonicalScientific)));
+        $sciParts = $canonicalScientific !== '' ? array_values(array_filter(explode(' ', $canonicalScientific))) : [];
+
+        // 1. Cocokkan scientific_name terlebih dahulu agar alias lokal (mis. Kenikir Hutan) tidak membajak spesies lain
+        if (!$isDistinctCultivar && $canonicalScientific !== '' && !str_ends_with(strtolower($canonicalScientific), ' hybrid')) {
             if (count($sciParts) >= 2) {
                 $rawBinomial = strtolower($sciParts[0] . ' ' . $sciParts[1]);
                 $synonymLookup = [
@@ -674,12 +670,30 @@ class HerbalController extends Controller
                     'laportea interrupta' => 'laportea aestuans',
                 ];
                 $baseBinomial = $synonymLookup[$rawBinomial] ?? $rawBinomial;
-                $herbal = Herbal::whereRaw('LOWER(scientific_name) LIKE ?', [$baseBinomial . '%'])->first();
-            }
-            if (!$herbal && count($sciParts) >= 2) {
-                $herbal = Herbal::where('scientific_name', 'LIKE', "{$sciParts[0]}%{$sciParts[1]}%")->first();
+                $herbal = Herbal::whereRaw('LOWER(scientific_name) = ? OR LOWER(scientific_name) LIKE ?', [$baseBinomial, $baseBinomial . ' %'])->first();
+                if (!$herbal) {
+                    $herbal = Herbal::where('scientific_name', 'LIKE', "{$sciParts[0]}%{$sciParts[1]}%")->first();
+                }
             } else {
                 $herbal = Herbal::where('scientific_name', 'LIKE', "{$canonicalScientific}%")->first();
+            }
+        }
+
+        // 2. Fallback slug/name hanya jika belum ketemu lewat scientific_name, dan tolak bila beda genus
+        if (!$herbal) {
+            $candidateHerbal = Herbal::whereIn('slug', $slugCandidates)->first();
+            if (!$candidateHerbal) {
+                $candidateHerbal = Herbal::whereRaw('LOWER(name) = ?', [strtolower($commonName)])
+                    ->orWhereRaw('LOWER(name) = ?', [strtolower($baseNameWithoutTag)])
+                    ->first();
+            }
+            if ($candidateHerbal) {
+                $rowSci = $this->visionService->canonicalScientificName((string) ($candidateHerbal->scientific_name ?? ''));
+                $rowGenus = strtolower((string) (explode(' ', trim($rowSci))[0] ?? ''));
+                $incGenus = strtolower((string) ($sciParts[0] ?? ''));
+                if ($rowGenus === '' || $incGenus === '' || $rowGenus === $incGenus) {
+                    $herbal = $candidateHerbal;
+                }
             }
         }
 
