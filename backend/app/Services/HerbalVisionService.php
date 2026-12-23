@@ -46,7 +46,7 @@ class HerbalVisionService
             $hashSeed = $base64Image . '_' . $extraHashPart . '_' . $engineTag;
         }
         $normalizedHash = hash('sha256', $hashSeed);
-        $cacheKey = "herbal_vision_pool_v65_{$normalizedHash}";
+        $cacheKey = "herbal_vision_pool_v66_{$normalizedHash}";
         $cached = Cache::get($cacheKey);
         if (is_array($cached) && !empty($cached['detected_plants'])) {
             return $cached;
@@ -664,7 +664,7 @@ PROMPT;
             }
             $acceptedConf = min(82, max(62, (int) round(($g1GenusTotal * 0.40) + ($pnGenusTop['score'] * 0.60))));
             $matchSource = 'consensus_same_genus';
-        } elseif ($p1 !== null && $p1Score >= 25.0 && $p1['bin'] !== $g1['bin'] && $matchPnForG1 === null) {
+        } elseif ($p1 !== null && ($p1Score >= 40.0 || ($p1Score >= 25.0 && $this->isKnownToxicSpecies($p1['scientific_name']))) && $p1['bin'] !== $g1['bin'] && $matchPnForG1 === null) {
             // Kasus C (v63): Tidak lagi menimpa buta lintas genus -> picu Stage-1B Randomized Visual Tie-Breaker
             $pool = [
                 [
@@ -717,18 +717,23 @@ PROMPT;
                 'has_toxic_lookalike' => $hasToxic,
                 'observed_traits' => $traits,
             ];
-        } elseif ($p1 !== null && $p1Score >= 20.0 && $p1Score < 25.0 && $p1['bin'] !== $g1['bin'] && $matchPnForG1 === null) {
-            // Kasus D: Sinyal Pl@ntNet lemah tapi berbeda spesies -> lolos hanya bila Gemini sangat tegas
-            if ($g1Prob >= 80.0 && $margin >= 45.0) {
+        } elseif ($p1 !== null && $p1Score >= 20.0 && $p1Score < 40.0 && $p1['bin'] !== $g1['bin'] && $matchPnForG1 === null) {
+            // Kasus D: Sinyal Pl@ntNet lemah/sedang dan berbeda spesies -> utamakan visual deterministik bila tidak ada risiko beracun
+            if ($g1Prob >= 60.0 && $margin >= 20.0) {
                 $acceptedSci = $g1['scientific_name'];
                 $acceptedBin = $g1['bin'];
-                $acceptedConf = min(68, (int) round($g1Prob));
+                $acceptedConf = min(72, max(56, (int) round($g1Prob)));
                 $matchSource = 'gemini_high_margin_vs_weak_pn';
+            } elseif (!$hasToxic && $g1Prob >= 35.0) {
+                $acceptedSci = $g1['scientific_name'];
+                $acceptedBin = $g1['bin'];
+                $acceptedConf = min(62, max(54, (int) round($g1Prob)));
+                $matchSource = 'best_effort_visual';
             } else {
                 $rejectReason = "Ciri daun pada foto ini belum cukup khas untuk memastikan satu jenis tanaman.";
             }
         } else {
-            // Kasus E: Tanpa sinyal Pl@ntNet kuat -> murni gerbang matematika + agregasi genus Stage-1
+            // Kasus E: Tanpa sinyal Pl@ntNet kuat -> deterministik Stage-1 + tampilkan catatan verifikasi bila aman
             if ($g1Prob >= 65.0 && $margin >= 25.0) {
                 $acceptedSci = $g1['scientific_name'];
                 $acceptedBin = $g1['bin'];
@@ -739,6 +744,11 @@ PROMPT;
                 $acceptedBin = $g1['bin'];
                 $acceptedConf = min(74, max(58, (int) round($g1Prob)));
                 $matchSource = 'gemini_stage1_genus_dominant';
+            } elseif (!$hasToxic && $g1Prob >= 30.0) {
+                $acceptedSci = $g1['scientific_name'];
+                $acceptedBin = $g1['bin'];
+                $acceptedConf = min(62, max(54, (int) round($g1Prob)));
+                $matchSource = 'best_effort_visual';
             } else {
                 $rejectReason = "Ciri daun pada foto masih mirip dengan beberapa jenis tanaman lain.";
             }
@@ -803,8 +813,8 @@ PROMPT;
         foreach ($pool as $item) {
             $poolByBin[$item['bin']] = $item;
         }
-        // Acak urutan kandidat agar model tidak bias memilih opsi pertama
-        shuffle($shuffled);
+        // Urutkan deterministik berdasarkan binomial agar hasil selalu konsisten saat foto sama dipindai ulang
+        usort($shuffled, fn ($a, $b) => strcmp((string) ($a['bin'] ?? ''), (string) ($b['bin'] ?? '')));
 
         $optionLines = [];
         foreach ($shuffled as $idx => $cand) {
@@ -1401,7 +1411,7 @@ PROMPT;
         foreach ($rotatedKeys as $keyIdx => $pnKey) {
             try {
                 $url = 'https://my-api.plantnet.org/v2/identify/all?api-key=' . urlencode($pnKey)
-                    . '&no-reject=true&lang=id';
+                    . '&lang=id';
 
                 // Kirim semua sudut foto tanaman yang sama dalam 1 permintaan multipart agar bunga+daun dinilai bersama
                 $buildPost = function (array $batch) use ($url) {
@@ -1419,6 +1429,10 @@ PROMPT;
                 if (count($imagesToQuery) > 1 && in_array($response->status(), [400, 413, 422], true)) {
                     Log::info('PlantNet multi-image fallback ke Foto 1 (' . $response->status() . ')');
                     $response = $buildPost([$imagesToQuery[0]]);
+                }
+                if ($response->status() === 404) {
+                    Log::info('PlantNet tidak menemukan kecocokan meyakinkan (404), lanjut ke Stage-1 visual.');
+                    return [];
                 }
 
                 if ($response->successful()) {
@@ -1853,7 +1867,7 @@ PROMPT;
         ];
 
         // 1. Terlalu gelap (mis. malam tanpa flash / tertutup jari)
-        if ($mean < 16.0 || ($mean < 24.0 && $stdDev < 18.0)) {
+        if ($mean < 8.0 || ($mean < 12.0 && $stdDev < 8.0)) {
             Log::info('Image quality rejected (dark)', $metrics);
             return [
                 'ok' => false,
@@ -1863,7 +1877,7 @@ PROMPT;
         }
 
         // 2. Terlalu silau / overexposed putih
-        if (($mean > 242.0 && $stdDev < 18.0) || $brightRatio > 0.92) {
+        if (($mean > 250.0 && $stdDev < 8.0) || $brightRatio > 0.97) {
             Log::info('Image quality rejected (glare)', $metrics);
             return [
                 'ok' => false,
@@ -1873,7 +1887,7 @@ PROMPT;
         }
 
         // 3. Buram / goyang berat atau bidang polos tanpa tekstur
-        if ($lapVar < 12.0 || ($lapVar < 22.0 && $sharpRatio < 0.015)) {
+        if ($stdDev < 6.0 || $lapVar < 3.0) {
             Log::info('Image quality rejected (extreme_blur_or_flat)', $metrics);
             return [
                 'ok' => false,
